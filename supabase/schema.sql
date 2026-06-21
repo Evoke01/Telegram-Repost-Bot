@@ -1,0 +1,84 @@
+create table if not exists users (
+    id uuid primary key default gen_random_uuid(),
+    telegram_user_id bigint unique not null,
+    username text,
+    referrer_telegram_user_id bigint,
+    credit_usd numeric(12, 2) not null default 0,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+create table if not exists automation_configs (
+    id uuid primary key default gen_random_uuid(),
+    telegram_user_id bigint unique not null references users(telegram_user_id) on delete cascade,
+    target_channel text,
+    category text,
+    posts_per_day integer not null default 3,
+    branding_text text not null default 'Follow @FineClaim to stay updated.',
+    enabled boolean not null default true,
+    last_posted_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+create table if not exists invoices (
+    id uuid primary key default gen_random_uuid(),
+    telegram_user_id bigint not null references users(telegram_user_id) on delete cascade,
+    plan_code text not null,
+    usd_amount numeric(12, 2) not null,
+    crypto_asset text not null default 'LTC',
+    crypto_amount numeric(20, 8) not null,
+    wallet_address text not null,
+    status text not null default 'pending',
+    tx_hash text,
+    credit_applied_usd numeric(12, 2) not null default 0,
+    expires_at timestamptz not null,
+    paid_at timestamptz,
+    created_at timestamptz not null default now()
+);
+
+create table if not exists subscriptions (
+    id uuid primary key default gen_random_uuid(),
+    telegram_user_id bigint not null references users(telegram_user_id) on delete cascade,
+    plan_code text not null,
+    status text not null default 'active',
+    starts_at timestamptz not null,
+    expires_at timestamptz not null,
+    source_invoice_id uuid references invoices(id),
+    created_at timestamptz not null default now()
+);
+
+create unique index if not exists subscriptions_one_active_user_idx
+on subscriptions(telegram_user_id)
+where status = 'active';
+
+create table if not exists referral_ledger (
+    id uuid primary key default gen_random_uuid(),
+    referrer_telegram_user_id bigint not null,
+    referred_telegram_user_id bigint not null,
+    source_invoice_id uuid references invoices(id),
+    credit_usd numeric(12, 2) not null,
+    status text not null default 'credited',
+    created_at timestamptz not null default now()
+);
+
+create table if not exists posted_items (
+    id uuid primary key default gen_random_uuid(),
+    telegram_user_id bigint not null references users(telegram_user_id) on delete cascade,
+    category text not null,
+    fingerprint text not null,
+    source_url text,
+    posted_at timestamptz not null default now(),
+    unique (telegram_user_id, fingerprint)
+);
+
+alter table users enable row level security;
+alter table automation_configs enable row level security;
+alter table invoices enable row level security;
+alter table subscriptions enable row level security;
+alter table referral_ledger enable row level security;
+alter table posted_items enable row level security;
+
+create index if not exists invoices_status_idx on invoices(status, crypto_asset);
+create index if not exists subscriptions_active_idx on subscriptions(status, expires_at);
+create index if not exists posted_items_user_fingerprint_idx on posted_items(telegram_user_id, fingerprint);

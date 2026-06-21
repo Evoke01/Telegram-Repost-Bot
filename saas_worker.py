@@ -1,0 +1,239 @@
+import asyncio
+import calendar
+from datetime import datetime, timedelta, timezone
+
+from bot_poster import BotPoster
+from config_saas import SaasSettings
+from content_sources import ContentItem, fetch_category_items
+from logger import logger
+from payments import fetch_ltc_address_transactions, find_matching_payment
+from plans import get_plan
+from rewriter import GroqRewriter, enforce_just_in_prefix
+from supabase_client import SupabaseRestClient
+
+
+async def payment_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
+    while True:
+        try:
+            await check_pending_ltc_invoices(settings, db)
+        except Exception:
+            logger.exception("Payment loop failed")
+        await asyncio.sleep(settings.payment_poll_seconds)
+
+
+async def post_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
+    poster = BotPoster(settings.platform_bot_token)
+    rewriter = GroqRewriter(settings.groq_api_key, settings.groq_model)
+    while True:
+        try:
+            await run_due_category_posts(settings, db, poster, rewriter)
+        except Exception:
+            logger.exception("Post worker loop failed")
+        await asyncio.sleep(settings.post_worker_seconds)
+
+
+async def check_pending_ltc_invoices(settings: SaasSettings, db: SupabaseRestClient) -> None:
+    if not settings.ltc_wallet_address:
+        return
+    invoices = await db.select("invoices", {"status": "pending", "crypto_asset": "LTC"})
+    if not invoices:
+        return
+    txs = await fetch_ltc_address_transactions(settings.ltc_wallet_address)
+    for invoice in invoices:
+        expires_at = datetime.fromisoformat(invoice["expires_at"].replace("Z", "+00:00"))
+        if expires_at < datetime.now(timezone.utc):
+            await db.update("invoices", {"id": invoice["id"]}, {"status": "expired"})
+            continue
+        payment = find_matching_payment(
+            txs,
+            settings.ltc_wallet_address,
+            invoice["crypto_amount"],
+            settings.ltc_confirmations_required,
+        )
+        if not payment:
+            continue
+        await db.update(
+            "invoices",
+            {"id": invoice["id"]},
+            {
+                "status": "paid",
+                "tx_hash": payment["tx_hash"],
+                "paid_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        await activate_subscription(db, invoice)
+
+
+async def activate_subscription(db: SupabaseRestClient, invoice: dict) -> None:
+    now = datetime.now(timezone.utc)
+    existing = await db.select(
+        "subscriptions",
+        {"telegram_user_id": invoice["telegram_user_id"], "status": "active"},
+        order="expires_at.desc",
+        limit=1,
+    )
+    if existing and _not_expired(existing[0]["expires_at"]):
+        current_expiry = _parse_dt(existing[0]["expires_at"])
+        await db.update(
+            "subscriptions",
+            {"id": existing[0]["id"]},
+            {
+                "plan_code": invoice["plan_code"],
+                "expires_at": _add_month_iso(current_expiry),
+                "source_invoice_id": invoice["id"],
+            },
+        )
+    else:
+        await db.insert(
+            "subscriptions",
+            {
+                "telegram_user_id": invoice["telegram_user_id"],
+                "plan_code": invoice["plan_code"],
+                "status": "active",
+                "starts_at": now.isoformat(),
+                "expires_at": _add_month_iso(now),
+                "source_invoice_id": invoice["id"],
+            },
+        )
+    await apply_referral_credit(db, invoice)
+
+
+async def apply_referral_credit(db: SupabaseRestClient, invoice: dict) -> None:
+    users = await db.select(
+        "users",
+        {"telegram_user_id": invoice["telegram_user_id"]},
+        limit=1,
+    )
+    if not users:
+        return
+    referrer_id = users[0].get("referrer_telegram_user_id")
+    if not referrer_id:
+        return
+
+    existing = await db.select(
+        "referral_ledger",
+        {"source_invoice_id": invoice["id"]},
+        limit=1,
+    )
+    if existing:
+        return
+
+    plan = get_plan(invoice["plan_code"])
+    credit_usd = round(float(invoice["usd_amount"]) * plan.referral_commission_pct / 100, 2)
+    await db.insert(
+        "referral_ledger",
+        {
+            "referrer_telegram_user_id": referrer_id,
+            "referred_telegram_user_id": invoice["telegram_user_id"],
+            "source_invoice_id": invoice["id"],
+            "credit_usd": credit_usd,
+            "status": "credited",
+        },
+    )
+    referrers = await db.select("users", {"telegram_user_id": referrer_id}, limit=1)
+    if referrers:
+        current_credit = float(referrers[0].get("credit_usd") or 0)
+        await db.update(
+            "users",
+            {"telegram_user_id": referrer_id},
+            {"credit_usd": round(current_credit + credit_usd, 2)},
+        )
+
+
+async def run_due_category_posts(
+    settings: SaasSettings,
+    db: SupabaseRestClient,
+    poster: BotPoster,
+    rewriter: GroqRewriter,
+) -> None:
+    subscriptions = await db.select("subscriptions", {"status": "active"})
+    active_users = {row["telegram_user_id"] for row in subscriptions if _not_expired(row["expires_at"])}
+    if not active_users:
+        return
+
+    configs = await db.select("automation_configs", {"enabled": True})
+    for config in configs:
+        if config["telegram_user_id"] not in active_users:
+            continue
+        if not config.get("target_channel") or not config.get("category"):
+            continue
+        if not _post_due(config):
+            continue
+        feeds = settings.category_feeds.get(config["category"], [])
+        items = await fetch_category_items(config["category"], feeds, limit=10)
+        item = await first_unposted_item(db, config["telegram_user_id"], items)
+        if item is None:
+            continue
+        text = await build_post_text(rewriter, item, config.get("branding_text") or settings.default_branding_text)
+        await poster.post(config["target_channel"], text, item.image_url)
+        await db.insert(
+            "posted_items",
+            {
+                "telegram_user_id": config["telegram_user_id"],
+                "category": item.category,
+                "fingerprint": item.fingerprint,
+                "source_url": item.url,
+                "posted_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        await db.update(
+            "automation_configs",
+            {"id": config["id"]},
+            {"last_posted_at": datetime.now(timezone.utc).isoformat()},
+        )
+
+
+async def first_unposted_item(
+    db: SupabaseRestClient,
+    telegram_user_id: int,
+    items: list[ContentItem],
+) -> ContentItem | None:
+    for item in items:
+        existing = await db.select(
+            "posted_items",
+            {
+                "telegram_user_id": telegram_user_id,
+                "fingerprint": item.fingerprint,
+            },
+            limit=1,
+        )
+        if not existing:
+            return item
+    return None
+
+
+async def build_post_text(rewriter: GroqRewriter, item: ContentItem, branding_text: str) -> str:
+    base = f"{item.title}\n\n{item.summary}\n\nSource: {item.url}".strip()
+    rewritten = await rewriter.rewrite_text(base)
+    body = enforce_just_in_prefix(rewritten or base)
+    if branding_text and branding_text.lower() not in body.lower():
+        body = f"{body}\n\n{branding_text}"
+    return body
+
+
+def _not_expired(value: str) -> bool:
+    expires_at = _parse_dt(value)
+    return expires_at > datetime.now(timezone.utc)
+
+
+def _post_due(config: dict) -> bool:
+    posts_per_day = max(1, int(config.get("posts_per_day") or 1))
+    last_posted_at = config.get("last_posted_at")
+    if not last_posted_at:
+        return True
+    interval = timedelta(hours=24 / posts_per_day)
+    return datetime.now(timezone.utc) - _parse_dt(last_posted_at) >= interval
+
+
+def _parse_dt(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _add_month_iso(start: datetime) -> str:
+    year = start.year + (1 if start.month == 12 else 0)
+    month = 1 if start.month == 12 else start.month + 1
+    day = min(start.day, calendar.monthrange(year, month)[1])
+    return start.replace(year=year, month=month, day=day).isoformat()

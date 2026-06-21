@@ -1,0 +1,98 @@
+# FineClaim Automations
+
+Telegram-first SaaS for automated channel content.
+
+Customers configure a target Telegram channel, choose a category, pay with LTC, and the platform posts AI-rewritten category news into their channel. Supabase stores users, subscriptions, invoices, referrals, configs, and dedupe logs. JustRunMy runs the Python Telegram bot and background workers.
+
+## Current Architecture
+
+- `saas_app.py` starts the management bot and background loops.
+- `management_bot.py` handles `/start`, `/plans`, `/buy`, `/channel`, `/category`, `/status`, and `/referral`.
+- `saas_worker.py` checks LTC invoices and posts category content for active subscribers.
+- `supabase/schema.sql` creates the Supabase tables.
+- `content_sources.py` fetches RSS/category content and keeps original article images when feeds provide them.
+- `bot_poster.py` posts through the platform Telegram bot, so customers must add the bot as admin to their target channel.
+
+The old single-user Telethon worker is still available in `main.py`, but the Docker deployment now starts `saas_app.py`.
+
+## Supabase Setup
+
+1. Create a Supabase project.
+2. Open SQL Editor.
+3. Run `supabase/schema.sql`.
+4. Copy your project URL and service role key.
+
+The backend uses the service role key from a private server environment only. Do not expose it in a browser or public client.
+
+## JustRunMy Environment Variables
+
+Required:
+
+```env
+PLATFORM_BOT_TOKEN=
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+GROQ_API_KEY=
+LTC_WALLET_ADDRESS=
+```
+
+Recommended defaults:
+
+```env
+GROQ_MODEL=llama-3.1-8b-instant
+DEFAULT_BRANDING_TEXT=Follow @FineClaim to stay updated.
+DEFAULT_POSTS_PER_DAY=3
+INVOICE_EXPIRY_MINUTES=60
+LTC_CONFIRMATIONS_REQUIRED=2
+PAYMENT_POLL_SECONDS=300
+POST_WORKER_SECONDS=300
+LOG_LEVEL=INFO
+```
+
+## Telegram Customer Flow
+
+1. User starts the platform bot with `/start`.
+2. User sets a target channel:
+   ```text
+   /channel @customerchannel
+   ```
+3. User picks a category:
+   ```text
+   /category crypto
+   ```
+4. User creates a subscription invoice:
+   ```text
+   /buy basic
+   ```
+5. User sends the exact LTC amount to the invoice wallet.
+6. Payment worker confirms the transaction and activates the subscription.
+7. Post worker fetches category content, rewrites it with Groq, and posts to the target channel.
+
+The customer must add the platform bot as admin to the target channel. No source channels are needed.
+
+## Free-Tier Limits
+
+This is a low-scale v1 design:
+
+- Supabase free tier stores data.
+- JustRunMy free hosting may require timer resets.
+- LTC polling uses free public APIs and should stay low frequency.
+- RSS/API sources may rate-limit or change formats.
+
+## Local Development
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
+copy .env.example .env
+python saas_app.py
+```
+
+## Tests
+
+```bash
+pytest
+```
+
+Tests cover filtering, rewriting, posting retry behavior, RSS parsing, and LTC invoice matching.

@@ -1,0 +1,109 @@
+import json
+import os
+from dataclasses import dataclass, field
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    def load_dotenv() -> None:
+        return None
+
+
+DEFAULT_CATEGORY_FEEDS = {
+    "crypto": [
+        "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        "https://cointelegraph.com/rss",
+    ],
+    "tech": [
+        "https://www.theverge.com/rss/index.xml",
+        "https://feeds.arstechnica.com/arstechnica/index",
+    ],
+    "ai": [
+        "https://venturebeat.com/category/ai/feed/",
+        "https://www.technologyreview.com/feed/",
+    ],
+    "finance": [
+        "https://www.investing.com/rss/news.rss",
+        "https://www.marketwatch.com/rss/topstories",
+    ],
+}
+
+
+def _required(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise ValueError(f"Missing required environment variable: {name}")
+    return value
+
+
+def _float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def _json_env(name: str, default: dict) -> dict:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{name} must be valid JSON") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must be a JSON object")
+    return value
+
+
+@dataclass(frozen=True)
+class SaasSettings:
+    platform_bot_token: str
+    supabase_url: str
+    supabase_service_role_key: str
+    groq_api_key: str
+    groq_model: str = "llama-3.1-8b-instant"
+    ltc_wallet_address: str = ""
+    invoice_expiry_minutes: int = 60
+    ltc_confirmations_required: int = 2
+    payment_poll_seconds: int = 300
+    post_worker_seconds: int = 300
+    default_branding_text: str = "Follow @FineClaim to stay updated."
+    default_posts_per_day: int = 3
+    category_feeds: dict[str, list[str]] = field(default_factory=lambda: DEFAULT_CATEGORY_FEEDS)
+
+
+def load_saas_settings() -> SaasSettings:
+    load_dotenv()
+    return SaasSettings(
+        platform_bot_token=_required("PLATFORM_BOT_TOKEN"),
+        supabase_url=_required("SUPABASE_URL").rstrip("/"),
+        supabase_service_role_key=_required("SUPABASE_SERVICE_ROLE_KEY"),
+        groq_api_key=_required("GROQ_API_KEY"),
+        groq_model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip()
+        or "llama-3.1-8b-instant",
+        ltc_wallet_address=os.getenv("LTC_WALLET_ADDRESS", "").strip(),
+        invoice_expiry_minutes=_int_env("INVOICE_EXPIRY_MINUTES", 60),
+        ltc_confirmations_required=_int_env("LTC_CONFIRMATIONS_REQUIRED", 2),
+        payment_poll_seconds=_int_env("PAYMENT_POLL_SECONDS", 300),
+        post_worker_seconds=_int_env("POST_WORKER_SECONDS", 300),
+        default_branding_text=os.getenv(
+            "DEFAULT_BRANDING_TEXT",
+            "Follow @FineClaim to stay updated.",
+        ).strip(),
+        default_posts_per_day=_int_env("DEFAULT_POSTS_PER_DAY", 3),
+        category_feeds=_json_env("CATEGORY_FEEDS_JSON", DEFAULT_CATEGORY_FEEDS),
+    )

@@ -1,0 +1,27 @@
+services:
+  - type: worker
+    name: fineclaim-automations
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python saas_app.py
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: GROQ_MODEL
+        value: llama-3.1-8b-instant
+      - key: DEFAULT_BRANDING_TEXT
+        value: Follow @FineClaim to stay updated.
+      - key: DEFAULT_POSTS_PER_DAY
+        value: "3"
+      - key: INVOICE_EXPIRY_MINUTES
+        value: "60"
+      - key: LTC_CONFIRMATIONS_REQUIRED
+        value: "2"
+      - key: PAYMENT_POLL_SECONDS
+        value: "300"
+      - key: POST_WORKER_SECONDS
+        value: "300"
+      - key: LOG_LEVEL
+        value: INFO
