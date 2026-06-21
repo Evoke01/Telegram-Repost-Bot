@@ -12,6 +12,45 @@ from plans import PLANS, get_plan
 from supabase_client import SupabaseRestClient
 
 
+# ─── Premium-style emoji map ───
+E = {
+    "logo":       "◈",
+    "dash":       "⬡",
+    "balance":    "◉",
+    "plan":       "⬢",
+    "channel":    "◎",
+    "category":   "▣",
+    "wallet":     "◈",
+    "ref":        "⧫",
+    "settings":   "⚙",
+    "help":       "✦",
+    "back":       "◁",
+    "add":        "＋",
+    "remove":     "✕",
+    "check":      "✓",
+    "cross":      "✗",
+    "star":       "★",
+    "diamond":    "◆",
+    "circle":     "●",
+    "arrow":      "▸",
+    "line":       "━",
+    "pause":      "❚❚",
+    "play":       "▶",
+    "lock":       "◈",
+    "crown":      "♛",
+    "link":       "⟁",
+    "users":      "◔",
+    "earn":       "◉",
+    "crypto":     "₿",
+    "finance":    "◇",
+    "tech":       "⬡",
+    "ai":         "◬",
+    "active":     "●",
+    "inactive":   "○",
+    "separator":  "━━━━━━━━━━━━━━━━━━━━━",
+}
+
+
 class ManagementBot:
     def __init__(self, settings: SaasSettings, db: SupabaseRestClient) -> None:
         self.settings = settings
@@ -24,21 +63,22 @@ class ManagementBot:
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_message))
         return app
 
+    # ─── /start ────────────────────────────────────────────────
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
         if user is None or update.message is None:
             return
-        
+
         referrer_code = context.args[0] if context.args else None
         await self._upsert_user(user.id, user.username, referrer_code)
-        
+
         # Clear state and cache
         context.user_data["state"] = None
         context.user_data["cache"] = None
-        
+
         banner_path = "axora_banner.png"
         caption, reply_markup = await self._render_dashboard(user.id, context)
-        
+
         try:
             with open(banner_path, "rb") as f:
                 sent_msg = await update.message.reply_photo(
@@ -49,7 +89,6 @@ class ManagementBot:
                 )
             context.user_data["menu_message_id"] = sent_msg.message_id
         except Exception:
-            # Fallback to plain text if banner fails
             sent_msg = await update.message.reply_text(
                 text=caption,
                 reply_markup=reply_markup,
@@ -57,173 +96,199 @@ class ManagementBot:
             )
             context.user_data["menu_message_id"] = sent_msg.message_id
 
+    # ─── Callback router ──────────────────────────────────────
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
         if query is None:
             return
-        
+
         await query.answer()
         user_id = update.effective_user.id
         data = query.data
-        
+
         # Clear input state on navigation
         context.user_data["state"] = None
-        
-        if data == "menu":
-            caption, reply_markup = await self._render_dashboard(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "channels":
-            caption, reply_markup = await self._render_channels(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "add_channel":
-            context.user_data["state"] = "WAITING_CHANNEL_INPUT"
-            caption = (
-                "➕ *Add Channel*\n\n"
-                "Please send the channel username (including the @, e.g., `@mychannel`) where you want Axora to post:\n\n"
-                "⚠️ *Important*: Make sure you have added this bot as an Admin in the channel with posting permissions before sending the username."
-            )
-            keyboard = [
-                [InlineKeyboardButton("← Back to Channels", callback_data="channels")]
-            ]
-            await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-            
-        elif data == "remove_channel":
-            await self._upsert_config(user_id, {"target_channel": None})
-            context.user_data["cache"] = None
-            caption, reply_markup = await self._render_channels(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "categories":
-            caption, reply_markup = await self._render_categories(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data.startswith("cat_"):
-            category = data.split("_")[1]
-            await self._upsert_config(user_id, {"category": category})
-            context.user_data["cache"] = None
-            caption, reply_markup = await self._render_categories(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "wallet":
-            caption, reply_markup = await self._render_wallet(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "plans":
-            caption, reply_markup = await self._render_plans(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data.startswith("buy_"):
-            plan_code = data.split("_")[1]
-            caption, reply_markup = await self._handle_buy(user_id, plan_code, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data.startswith("check_invoice_"):
-            invoice_id = data.removeprefix("check_invoice_")
-            await self._handle_check_invoice(query, invoice_id, context)
-            
-        elif data == "referral":
-            caption, reply_markup = await self._render_referral(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "settings":
-            caption, reply_markup = await self._render_settings(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "change_branding":
-            context.user_data["state"] = "WAITING_BRANDING_INPUT"
-            caption = (
-                "📝 *Change Branding Text*\n\n"
-                "Please send your custom branding text. This text will be appended to the bottom of all automated posts in your channel.\n\n"
-                "Example: `Follow @MyChannel for updates!`\n\n"
-                "Send `none` or `empty` to disable branding completely."
-            )
-            keyboard = [
-                [InlineKeyboardButton("← Back to Settings", callback_data="settings")]
-            ]
-            await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-            
-        elif data == "change_posts":
-            context.user_data["state"] = "WAITING_POSTS_INPUT"
-            caption = (
-                "🔢 *Posts Per Day*\n\n"
-                "Please send the number of automated posts you want Axora to publish to your channel daily (between 1 and 24)."
-            )
-            keyboard = [
-                [InlineKeyboardButton("← Back to Settings", callback_data="settings")]
-            ]
-            await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
-            
-        elif data == "toggle_automation":
-            cache = await self._get_cached_data(user_id, context)
-            current_enabled = cache["config_data"].get("enabled", True)
-            await self._upsert_config(user_id, {"enabled": not current_enabled})
-            context.user_data["cache"] = None
-            caption, reply_markup = await self._render_settings(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
-            
-        elif data == "help":
-            caption, reply_markup = await self._render_help(user_id, context)
-            await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
+        try:
+            if data == "menu":
+                caption, reply_markup = await self._render_dashboard(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "channels":
+                caption, reply_markup = await self._render_channels(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "add_channel":
+                context.user_data["state"] = "WAITING_CHANNEL_INPUT"
+                caption = (
+                    f"{E['add']} *Add Channel*\n\n"
+                    "Send the channel username (e.g. `@mychannel`):\n\n"
+                    f"{E['arrow']} Make sure this bot is added as *Admin* with posting permissions first."
+                )
+                keyboard = [
+                    [InlineKeyboardButton(f"{E['back']} Channels", callback_data="channels")]
+                ]
+                await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
+            elif data == "remove_channel":
+                await self._upsert_config(user_id, {"target_channel": None})
+                context.user_data["cache"] = None
+                caption, reply_markup = await self._render_channels(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "categories":
+                caption, reply_markup = await self._render_categories(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data.startswith("cat_"):
+                category = data.split("_", 1)[1]
+                await self._upsert_config(user_id, {"category": category})
+                context.user_data["cache"] = None
+                caption, reply_markup = await self._render_categories(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "wallet":
+                caption, reply_markup = await self._render_wallet(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "plans":
+                caption, reply_markup = await self._render_plans(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data.startswith("buy_"):
+                plan_code = data.split("_", 1)[1]
+                caption, reply_markup = await self._handle_buy(user_id, plan_code, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data.startswith("check_invoice_"):
+                invoice_id = data.removeprefix("check_invoice_")
+                await self._handle_check_invoice(query, invoice_id, context)
+
+            elif data == "referral":
+                caption, reply_markup = await self._render_referral(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "settings":
+                caption, reply_markup = await self._render_settings(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "change_branding":
+                cache = await self._get_cached_data(user_id, context)
+                if not self._has_active_sub(cache):
+                    await self._show_sub_required(query, "change branding", "settings")
+                    return
+                context.user_data["state"] = "WAITING_BRANDING_INPUT"
+                caption = (
+                    f"◈ *Change Branding*\n\n"
+                    "Send your custom branding text. This appears at the bottom of all automated posts.\n\n"
+                    f"{E['arrow']} Example: `Follow @MyChannel`\n"
+                    f"{E['arrow']} Send `none` to disable branding."
+                )
+                keyboard = [
+                    [InlineKeyboardButton(f"{E['back']} Settings", callback_data="settings")]
+                ]
+                await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
+            elif data == "change_posts":
+                cache = await self._get_cached_data(user_id, context)
+                if not self._has_active_sub(cache):
+                    await self._show_sub_required(query, "change post frequency", "settings")
+                    return
+                sub_data = cache["sub_data"]
+                plan = get_plan(sub_data.get("plan_code", "basic"))
+                max_posts = plan.posts_per_day
+                context.user_data["state"] = "WAITING_POSTS_INPUT"
+                caption = (
+                    f"◈ *Posts Per Day*\n\n"
+                    f"Your plan allows up to *{max_posts}* posts/day.\n"
+                    f"Send a number between *1* and *{max_posts}*."
+                )
+                keyboard = [
+                    [InlineKeyboardButton(f"{E['back']} Settings", callback_data="settings")]
+                ]
+                await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
+            elif data == "toggle_automation":
+                cache = await self._get_cached_data(user_id, context)
+                if not self._has_active_sub(cache):
+                    await self._show_sub_required(query, "toggle automation", "settings")
+                    return
+                current_enabled = cache["config_data"].get("enabled", True)
+                await self._upsert_config(user_id, {"enabled": not current_enabled})
+                context.user_data["cache"] = None
+                caption, reply_markup = await self._render_settings(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "help":
+                caption, reply_markup = await self._render_help(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "noop":
+                pass
+
+        except Exception:
+            # If any render fails, fall back to dashboard
+            try:
+                caption, reply_markup = await self._render_dashboard(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+            except Exception:
+                pass
+
+    # ─── Text input handler ────────────────────────────────────
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
         if user is None or update.message is None or not update.message.text:
             return
-            
+
         state = context.user_data.get("state")
         if not state:
             return
-            
+
         user_id = user.id
         text = update.message.text.strip()
         menu_msg_id = context.user_data.get("menu_message_id")
-        
+
         try:
             await context.bot.delete_message(chat_id=update.effective_chat.id, message_id=update.message.message_id)
         except Exception:
             pass
-            
+
         if state == "WAITING_CHANNEL_INPUT":
             if not text.startswith("@") and not text.startswith("-100"):
                 if text.replace("_", "").isalnum():
                     text = f"@{text}"
                 else:
                     await self._send_input_error(
-                        update,
-                        context,
-                        "❌ Invalid channel username format. It must start with @.",
+                        update, context,
+                        f"{E['cross']} Invalid format. Must start with @.",
                         "channels"
                     )
                     return
-            
+
             try:
                 chat = await context.bot.get_chat(text)
                 member = await context.bot.get_chat_member(chat.id, context.bot.id)
                 if member.status not in ("administrator", "creator"):
                     await self._send_input_error(
-                        update,
-                        context,
-                        "⚠️ Bot is not an admin in that channel. Please add the bot as admin with posting permissions and try again.",
+                        update, context,
+                        f"{E['cross']} Bot is not admin in that channel. Add the bot as admin and try again.",
                         "channels"
                     )
                     return
             except Exception:
                 await self._send_input_error(
-                    update,
-                    context,
-                    f"⚠️ Could not access the channel `{text}`. Make sure the username is correct and the bot has been added as admin.",
+                    update, context,
+                    f"{E['cross']} Cannot access `{text}`. Check the username and bot permissions.",
                     "channels"
                 )
                 return
-                
+
             await self._upsert_config(user_id, {"target_channel": text})
             context.user_data["cache"] = None
-            
+
             if menu_msg_id:
                 caption, reply_markup = await self._render_channels(user_id, context)
-                caption = f"✅ *Channel connected successfully!*\n\n{caption}"
+                caption = f"{E['check']} *Channel connected!*\n\n{caption}"
                 try:
                     await context.bot.edit_message_caption(
                         chat_id=update.effective_chat.id,
@@ -236,15 +301,15 @@ class ManagementBot:
                 except Exception:
                     pass
             await update.message.reply_text(f"Connected channel {text} successfully!")
-            
+
         elif state == "WAITING_BRANDING_INPUT":
             branding_val = "" if text.lower() in ("none", "empty") else text
             await self._upsert_config(user_id, {"branding_text": branding_val})
             context.user_data["cache"] = None
-            
+
             if menu_msg_id:
                 caption, reply_markup = await self._render_settings(user_id, context)
-                caption = f"✅ *Branding updated successfully!*\n\n{caption}"
+                caption = f"{E['check']} *Branding updated!*\n\n{caption}"
                 try:
                     await context.bot.edit_message_caption(
                         chat_id=update.effective_chat.id,
@@ -257,42 +322,40 @@ class ManagementBot:
                 except Exception:
                     pass
             await update.message.reply_text("Branding updated successfully!")
-            
+
         elif state == "WAITING_POSTS_INPUT":
+            cache = await self._get_cached_data(user_id, context)
+            if not self._has_active_sub(cache):
+                await self._send_input_error(
+                    update, context,
+                    f"{E['lock']} You need an active subscription to change post frequency.",
+                    "plans"
+                )
+                return
+
+            sub_data = cache["sub_data"]
+            plan_code = sub_data.get("plan_code", "basic")
+            plan = get_plan(plan_code)
+            max_posts = plan.posts_per_day
+
             try:
                 posts_val = int(text)
-                if not (1 <= posts_val <= 24):
+                if not (1 <= posts_val <= max_posts):
                     raise ValueError()
             except ValueError:
                 await self._send_input_error(
-                    update,
-                    context,
-                    "❌ Invalid number. Please send an integer between 1 and 24.",
+                    update, context,
+                    f"{E['cross']} Enter a number between 1 and {max_posts}.",
                     "settings"
                 )
                 return
-                
-            cache = await self._get_cached_data(user_id, context)
-            sub_data = cache["sub_data"]
-            plan_code = sub_data.get("plan_code", "free")
-            plan = get_plan(plan_code) if plan_code != "free" else None
-            max_posts = plan.posts_per_day if plan else 3
-            
-            if posts_val > max_posts:
-                await self._send_input_error(
-                    update,
-                    context,
-                    f"❌ Your current plan allows a maximum of {max_posts} posts per day. Please upgrade your plan or enter a smaller number.",
-                    "settings"
-                )
-                return
-                
+
             await self._upsert_config(user_id, {"posts_per_day": posts_val})
             context.user_data["cache"] = None
-            
+
             if menu_msg_id:
                 caption, reply_markup = await self._render_settings(user_id, context)
-                caption = f"✅ *Posts per day updated successfully!*\n\n{caption}"
+                caption = f"{E['check']} *Posts per day → {posts_val}*\n\n{caption}"
                 try:
                     await context.bot.edit_message_caption(
                         chat_id=update.effective_chat.id,
@@ -306,6 +369,29 @@ class ManagementBot:
                     pass
             await update.message.reply_text("Posts per day updated successfully!")
 
+    # ─── Helpers ───────────────────────────────────────────────
+    def _has_active_sub(self, cache: dict) -> bool:
+        sub = cache.get("sub_data", {})
+        if not sub or not sub.get("plan_code"):
+            return False
+        expires = sub.get("expires_at")
+        if not expires:
+            return False
+        from saas_worker import _parse_dt, _not_expired
+        return _not_expired(expires)
+
+    async def _show_sub_required(self, query: Any, feature: str, back_target: str) -> None:
+        caption = (
+            f"{E['lock']} *Subscription Required*\n\n"
+            f"You need an active plan to {feature}.\n\n"
+            f"{E['arrow']} Subscribe to unlock all features."
+        )
+        keyboard = [
+            [InlineKeyboardButton(f"{E['star']} View Plans", callback_data="plans")],
+            [InlineKeyboardButton(f"{E['back']} Back", callback_data=back_target)]
+        ]
+        await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
     async def _get_cached_data(self, user_id: int, context: ContextTypes.DEFAULT_TYPE, force: bool = False) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
         cache = context.user_data.get("cache")
@@ -314,7 +400,6 @@ class ManagementBot:
             if timestamp and (now - timestamp).total_seconds() < 10:
                 return cache
 
-        # Fetch all user relevant details in parallel
         user_data, config_data, sub_data, (ref_count, ref_earned) = await asyncio.gather(
             self._get_user_data(user_id),
             self._get_config_data(user_id),
@@ -332,54 +417,57 @@ class ManagementBot:
         context.user_data["cache"] = cache
         return cache
 
+    # ─── Screen renderers ──────────────────────────────────────
+
     async def _render_dashboard(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         user_data = cache["user_data"]
         config_data = cache["config_data"]
         sub_data = cache["sub_data"]
-        
+
         balance = user_data.get("credit_usd", "0.00")
-        
-        plan_code = sub_data.get("plan_code", "free")
-        if plan_code != "free":
-            plan = get_plan(plan_code)
-            plan_name = f"{plan.name} (Active)"
+        has_sub = self._has_active_sub(cache)
+
+        if has_sub:
+            plan = get_plan(sub_data.get("plan_code", "basic"))
+            plan_str = f"{E['active']} {plan.name}"
         else:
-            plan_name = "Free (Inactive)"
-            
+            plan_str = f"{E['inactive']} No Plan"
+
         target_channel = config_data.get("target_channel")
-        channels_count = 1 if target_channel else 0
-        channels_str = target_channel if target_channel else "None"
-        
+        ch_str = f"`{target_channel}`" if target_channel else "—"
+
         category = config_data.get("category")
-        category_str = category.capitalize() if category else "Not set"
-        
+        cat_str = category.capitalize() if category else "—"
+
+        ref_count = cache["ref_count"]
+
         caption = (
-            "🚀 *Welcome to Axora Dashboard*\n\n"
-            "The #1 automated Telegram channel content bot.\n"
-            "AI-powered news posts delivered to your channel.\n\n"
-            f"💰 *Balance*: ${balance}\n"
-            f"📊 *Plan*: {plan_name}\n"
-            f"📢 *Channels*: {channels_count} connected ({channels_str})\n"
-            f"📂 *Category*: {category_str}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━━"
+            f"{E['dash']} *AXORA Dashboard*\n"
+            f"{E['separator']}\n\n"
+            f"{E['balance']}  Balance ─ *${balance}*\n"
+            f"{E['plan']}  Plan ─ *{plan_str}*\n"
+            f"{E['channel']}  Channel ─ {ch_str}\n"
+            f"{E['category']}  Category ─ *{cat_str}*\n"
+            f"{E['ref']}  Referrals ─ *{ref_count}*\n\n"
+            f"{E['separator']}"
         )
-        
+
         keyboard = [
             [
-                InlineKeyboardButton("📢 My Channels", callback_data="channels"),
-                InlineKeyboardButton("📂 Categories", callback_data="categories"),
+                InlineKeyboardButton(f"{E['channel']} Channels", callback_data="channels"),
+                InlineKeyboardButton(f"{E['category']} Categories", callback_data="categories"),
             ],
             [
-                InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
-                InlineKeyboardButton("📊 Plans", callback_data="plans"),
+                InlineKeyboardButton(f"{E['wallet']} Wallet", callback_data="wallet"),
+                InlineKeyboardButton(f"{E['crown']} Plans", callback_data="plans"),
             ],
             [
-                InlineKeyboardButton("🔗 Referral", callback_data="referral"),
-                InlineKeyboardButton("⚙️ Settings", callback_data="settings"),
+                InlineKeyboardButton(f"{E['link']} Referral", callback_data="referral"),
+                InlineKeyboardButton(f"{E['settings']} Settings", callback_data="settings"),
             ],
             [
-                InlineKeyboardButton("❓ Help", callback_data="help"),
+                InlineKeyboardButton(f"{E['help']} Help", callback_data="help"),
             ]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -387,120 +475,153 @@ class ManagementBot:
     async def _render_channels(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         config_data = cache["config_data"]
+        has_sub = self._has_active_sub(cache)
         target_channel = config_data.get("target_channel")
-        
-        channels_str = f"`{target_channel}`" if target_channel else "None"
-        
+
+        if target_channel:
+            status = f"{E['active']} Connected"
+            ch_display = f"`{target_channel}`"
+        else:
+            status = f"{E['inactive']} Not connected"
+            ch_display = "—"
+
+        sub_note = ""
+        if not has_sub:
+            sub_note = (
+                f"\n{E['arrow']} _You can set up your channel now, but_\n"
+                f"_automation requires an active subscription._\n"
+            )
+
         caption = (
-            "📢 *My Channels*\n\n"
-            f"Connected channel: {channels_str}\n\n"
-            "To connect a channel:\n"
-            "1. Add this bot as admin to your channel\n"
-            "2. Tap '➕ Add Channel' below\n"
-            "3. Send your channel username (including the @)\n\n"
-            "━━━━━━━━━━━━━━━━━━━━━"
+            f"{E['channel']} *Channels*\n"
+            f"{E['separator']}\n\n"
+            f"Status: {status}\n"
+            f"Channel: {ch_display}\n"
+            f"{sub_note}\n"
+            f"{E['arrow']} Add bot as admin → tap Add Channel → send @username\n\n"
+            f"{E['separator']}"
         )
-        
+
         buttons = []
         if target_channel:
-            buttons.append([InlineKeyboardButton("❌ Disconnect Channel", callback_data="remove_channel")])
+            buttons.append([InlineKeyboardButton(f"{E['remove']} Disconnect", callback_data="remove_channel")])
         else:
-            buttons.append([InlineKeyboardButton("➕ Add Channel", callback_data="add_channel")])
-        buttons.append([InlineKeyboardButton("← Back to Menu", callback_data="menu")])
-        
+            buttons.append([InlineKeyboardButton(f"{E['add']} Add Channel", callback_data="add_channel")])
+        buttons.append([InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")])
+
         return caption, InlineKeyboardMarkup(buttons)
 
     async def _render_categories(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         config_data = cache["config_data"]
         current_category = config_data.get("category")
-        
-        category_str = current_category.capitalize() if current_category else "Not set"
-        
+
+        cat_str = current_category.capitalize() if current_category else "Not set"
+
         caption = (
-            "📂 *Select a Category*\n\n"
-            "Choose what content your channel receives:\n\n"
-            f"Current category: *{category_str}*\n\n"
-            "━━━━━━━━━━━━━━━━━━━━━"
+            f"{E['category']} *Categories*\n"
+            f"{E['separator']}\n\n"
+            f"Current: *{cat_str}*\n\n"
+            f"Select what content your channel receives:\n\n"
+            f"{E['separator']}"
         )
-        
-        categories = [("Crypto", "crypto", "🪙"), ("Finance", "finance", "💹"), ("Tech", "tech", "💻"), ("AI", "ai", "🤖")]
+
+        cat_map = [
+            ("Crypto",  "crypto",  E["crypto"]),
+            ("Finance", "finance", E["finance"]),
+            ("Tech",    "tech",    E["tech"]),
+            ("AI",      "ai",      E["ai"]),
+        ]
         keyboard = []
         row = []
-        for label, code, emoji in categories:
-            mark = " ✅" if current_category == code else ""
+        for label, code, emoji in cat_map:
+            mark = f" {E['check']}" if current_category == code else ""
             row.append(InlineKeyboardButton(f"{emoji} {label}{mark}", callback_data=f"cat_{code}"))
             if len(row) == 2:
                 keyboard.append(row)
                 row = []
-        keyboard.append([InlineKeyboardButton("← Back to Menu", callback_data="menu")])
-        
+        keyboard.append([InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")])
+
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_wallet(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         user_data = cache["user_data"]
         balance = user_data.get("credit_usd", "0.00")
-        total_earned = cache["ref_earned"]
-        
+        ref_earned = cache["ref_earned"]
+        has_sub = self._has_active_sub(cache)
+
+        if has_sub:
+            plan = get_plan(cache["sub_data"].get("plan_code", "basic"))
+            plan_line = f"{E['active']} *{plan.name}* — active"
+        else:
+            plan_line = f"{E['inactive']} No active plan"
+
         caption = (
-            "💰 *Wallet*\n\n"
-            f"Balance / Credit: ${balance}\n"
-            f"Referral Credit Earned: ${total_earned}\n\n"
-            "━━━━━━━━━━━━━━━━━━━━━"
+            f"{E['wallet']} *Wallet*\n"
+            f"{E['separator']}\n\n"
+            f"{E['balance']}  Balance: *${balance}*\n"
+            f"{E['earn']}  Referral earnings: *${ref_earned}*\n"
+            f"{E['plan']}  Subscription: {plan_line}\n\n"
+            f"{E['separator']}"
         )
-        
+
         keyboard = [
-            [InlineKeyboardButton("💳 Buy Subscription", callback_data="plans")],
-            [InlineKeyboardButton("← Back to Menu", callback_data="menu")]
+            [InlineKeyboardButton(f"{E['crown']} Subscribe", callback_data="plans")],
+            [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_plans(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+        cache = await self._get_cached_data(user_id, context)
+        has_sub = self._has_active_sub(cache)
+        current_plan = cache["sub_data"].get("plan_code") if has_sub else None
+
+        basic_mark = f" {E['active']} Current" if current_plan == "basic" else ""
+        pro_mark = f" {E['active']} Current" if current_plan == "pro" else ""
+
         caption = (
-            "📊 *Subscription Plans*\n\n"
-            "┌─ Basic — $9/mo ─────────┐\n"
-            "│ • 1 channel              │\n"
-            "│ • 3 posts/day            │\n"
-            "│ • 20% referral commission│\n"
-            "└──────────────────────────┘\n\n"
-            "┌─ Pro — $19/mo ───────────┐\n"
-            "│ • 3 channels             │\n"
-            "│ • 10 posts/day           │\n"
-            "│ • 25% referral commission│\n"
-            "└──────────────────────────┘"
+            f"{E['crown']} *Subscription Plans*\n"
+            f"{E['separator']}\n\n"
+            f"{E['diamond']} *Basic* — $9/mo{basic_mark}\n"
+            f"    {E['arrow']} 1 channel\n"
+            f"    {E['arrow']} 3 posts/day\n"
+            f"    {E['arrow']} 20% referral commission\n\n"
+            f"{E['star']} *Pro* — $19/mo{pro_mark}\n"
+            f"    {E['arrow']} 3 channels\n"
+            f"    {E['arrow']} 10 posts/day\n"
+            f"    {E['arrow']} 25% referral commission\n\n"
+            f"{E['separator']}"
         )
-        
+
         keyboard = [
             [
-                InlineKeyboardButton("🟢 Buy Basic — $9", callback_data="buy_basic"),
-                InlineKeyboardButton("🔵 Buy Pro — $19", callback_data="buy_pro"),
+                InlineKeyboardButton(f"{E['diamond']} Basic — $9", callback_data="buy_basic"),
+                InlineKeyboardButton(f"{E['star']} Pro — $19", callback_data="buy_pro"),
             ],
-            [InlineKeyboardButton("← Back to Menu", callback_data="menu")]
+            [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _handle_buy(self, user_id: int, plan_code: str, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         if not self.settings.ltc_wallet_address:
-            caption = "❌ Payments are not configured yet. Please set `LTC_WALLET_ADDRESS` in environment variables."
-            keyboard = [[InlineKeyboardButton("← Back", callback_data="plans")]]
+            caption = f"{E['cross']} Payments not configured. Contact admin."
+            keyboard = [[InlineKeyboardButton(f"{E['back']} Plans", callback_data="plans")]]
             return caption, InlineKeyboardMarkup(keyboard)
-            
+
         plan = get_plan(plan_code)
         price = await fetch_ltc_usd_price()
         quote = build_invoice_quote(
-            plan,
-            price,
-            user_id,
+            plan, price, user_id,
             self.settings.invoice_expiry_minutes,
         )
-        
+
         cache = await self._get_cached_data(user_id, context)
         user_data = cache["user_data"]
         credit_usd = Decimal(str(user_data.get("credit_usd") or 0))
         credit_applied = min(credit_usd, quote.usd_amount)
         payable_usd = quote.usd_amount - credit_applied
-        
+
         if payable_usd <= Decimal("0"):
             invoice = await self.db.insert(
                 "invoices",
@@ -525,15 +646,16 @@ class ManagementBot:
             context.user_data["cache"] = None
             from saas_worker import activate_subscription
             await activate_subscription(self.db, invoice)
-            
-            caption = "🎉 *Subscription Activated!*\n\nYour subscription has been activated using your referral credit."
-            keyboard = [[InlineKeyboardButton("← Back to Menu", callback_data="menu")]]
+
+            caption = (
+                f"{E['check']} *Subscription Activated!*\n\n"
+                f"Plan *{plan.name}* activated using your referral credit."
+            )
+            keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
             return caption, InlineKeyboardMarkup(keyboard)
-            
+
         adjusted_ltc = build_invoice_quote(
-            plan,
-            price,
-            user_id,
+            plan, price, user_id,
             self.settings.invoice_expiry_minutes,
             usd_override=payable_usd,
         )
@@ -551,22 +673,23 @@ class ManagementBot:
                 "expires_at": adjusted_ltc.expires_at.isoformat(),
             },
         )
-        
+
+        credit_line = f"\nCredit applied: *${credit_applied}*" if credit_applied > 0 else ""
+
         caption = (
-            "💳 *LTC Invoice Created*\n\n"
-            f"Plan: *{plan.name}*\n"
-            f"Credit Applied: ${credit_applied}\n"
-            "━━━━━━━━━━━━━━━━━━━\n\n"
-            f"Send exactly: `{adjusted_ltc.ltc_amount}` LTC\n"
-            f"To: `{self.settings.ltc_wallet_address}`\n\n"
-            f"⏳ Expires in {self.settings.invoice_expiry_minutes} minutes\n"
-            f"Invoice ID: `{invoice.get('id')}`\n\n"
-            "Payment is detected automatically. Your plan activates after confirmations."
+            f"{E['crypto']} *LTC Invoice*\n"
+            f"{E['separator']}\n\n"
+            f"Plan: *{plan.name}*{credit_line}\n\n"
+            f"Send exactly:\n`{adjusted_ltc.ltc_amount}` LTC\n\n"
+            f"To:\n`{self.settings.ltc_wallet_address}`\n\n"
+            f"{E['arrow']} Expires in {self.settings.invoice_expiry_minutes} min\n"
+            f"{E['arrow']} Auto-detected after confirmations\n\n"
+            f"{E['separator']}"
         )
-        
+
         keyboard = [
-            [InlineKeyboardButton("🔄 Check Payment Status", callback_data=f"check_invoice_{invoice.get('id')}")],
-            [InlineKeyboardButton("← Back to Menu", callback_data="menu")]
+            [InlineKeyboardButton(f"{E['check']} Check Payment", callback_data=f"check_invoice_{invoice.get('id')}")],
+            [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
@@ -575,18 +698,18 @@ class ManagementBot:
         if not rows:
             await query.answer(text="Invoice not found.", show_alert=True)
             return
-            
+
         invoice = rows[0]
         status = invoice.get("status")
         if status == "paid":
-            await query.answer(text="Invoice paid & activated!", show_alert=True)
-            caption = "🎉 *Subscription Activated!*\n\nYour payment has been received and subscription is active."
-            keyboard = [[InlineKeyboardButton("← Back to Menu", callback_data="menu")]]
+            await query.answer(text="Paid & activated!", show_alert=True)
+            caption = f"{E['check']} *Subscription Activated!*\n\nPayment received. Your plan is live."
+            keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
             await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         elif status == "expired":
-            await query.answer(text="Invoice has expired.", show_alert=True)
-            caption = "❌ *Invoice Expired*\n\nThis invoice has expired. Please create a new subscription quote."
-            keyboard = [[InlineKeyboardButton("← Back to Menu", callback_data="menu")]]
+            await query.answer(text="Invoice expired.", show_alert=True)
+            caption = f"{E['cross']} *Invoice Expired*\n\nPlease create a new one."
+            keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
             await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         else:
             from saas_worker import check_pending_ltc_invoices
@@ -594,87 +717,106 @@ class ManagementBot:
                 await check_pending_ltc_invoices(self.settings, self.db)
                 recheck_rows = await self.db.select("invoices", {"id": invoice_id}, limit=1)
                 if recheck_rows and recheck_rows[0].get("status") == "paid":
-                    await query.answer(text="Invoice paid & activated!", show_alert=True)
-                    caption = "🎉 *Subscription Activated!*\n\nYour payment has been received and subscription is active."
-                    keyboard = [[InlineKeyboardButton("← Back to Menu", callback_data="menu")]]
+                    await query.answer(text="Paid & activated!", show_alert=True)
+                    caption = f"{E['check']} *Subscription Activated!*\n\nPayment received. Your plan is live."
+                    keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
                     await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
                     return
             except Exception:
                 pass
-            await query.answer(text="Payment not detected yet. Please ensure payment is sent and wait for confirmations.", show_alert=True)
+            await query.answer(text="Payment not detected yet. Wait for confirmations.", show_alert=True)
 
     async def _render_referral(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         count = cache["ref_count"]
         total_earned = cache["ref_earned"]
-        
-        if context.bot.username is None:
-            bot_me = await context.bot.get_me()
-            bot_username = bot_me.username
-        else:
-            bot_username = context.bot.username
-            
+
+        try:
+            if context.bot.username is None:
+                bot_me = await context.bot.get_me()
+                bot_username = bot_me.username
+            else:
+                bot_username = context.bot.username
+        except Exception:
+            bot_username = "axora_bot"
+
         link = f"https://t.me/{bot_username}?start=ref_{user_id}"
-        safe_link = link.replace("_", "\\_")
-        
+
         caption = (
-            "🔗 *Referral Program*\n\n"
-            f"Your link:\n{safe_link}\n\n"
-            f"👥 Referred users: *{count}*\n"
-            f"💰 Total earned: *${total_earned}*\n\n"
-            "Share your link and earn commission on every subscription payment!"
+            f"{E['link']} *Referral Program*\n"
+            f"{E['separator']}\n\n"
+            f"{E['users']}  Referred: *{count}*\n"
+            f"{E['earn']}  Earned: *${total_earned}*\n\n"
+            f"Your link:\n`{link}`\n\n"
+            f"{E['arrow']} Share and earn commission on every payment!\n\n"
+            f"{E['separator']}"
         )
-        
-        keyboard = [[InlineKeyboardButton("← Back to Menu", callback_data="menu")]]
+
+        keyboard = [
+            [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
+        ]
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_settings(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         config_data = cache["config_data"]
-        
+        has_sub = self._has_active_sub(cache)
+
         posts_per_day = config_data.get("posts_per_day", self.settings.default_posts_per_day)
         branding_text = config_data.get("branding_text", self.settings.default_branding_text)
         enabled = config_data.get("enabled", True)
-        
-        automation_status = "✅ Enabled" if enabled else "⏸️ Paused"
-        branding_display = f"`{branding_text}`" if branding_text else "Disabled / Not Set"
-        
+
+        if has_sub:
+            auto_str = f"{E['active']} Active" if enabled else f"{E['pause']} Paused"
+        else:
+            auto_str = f"{E['inactive']} Requires subscription"
+
+        branding_display = f"`{branding_text}`" if branding_text else "Not set"
+
+        sub_badge = f"{E['active']}" if has_sub else f"{E['lock']}"
+
         caption = (
-            "⚙️ *Settings*\n\n"
-            f"Posts per day: *{posts_per_day}*\n"
-            f"Branding: {branding_display}\n"
-            f"Automation: *{automation_status}*\n\n"
-            "━━━━━━━━━━━━━━━━━━━━━"
+            f"{E['settings']} *Settings*\n"
+            f"{E['separator']}\n\n"
+            f"{E['arrow']}  Posts/day: *{posts_per_day}*\n"
+            f"{E['arrow']}  Branding: {branding_display}\n"
+            f"{E['arrow']}  Automation: {auto_str}\n\n"
+            f"{E['separator']}"
         )
-        
+
         keyboard = [
             [
-                InlineKeyboardButton("📝 Change Branding", callback_data="change_branding"),
-                InlineKeyboardButton("🔢 Posts Per Day", callback_data="change_posts"),
+                InlineKeyboardButton(f"{sub_badge} Branding", callback_data="change_branding"),
+                InlineKeyboardButton(f"{sub_badge} Posts/Day", callback_data="change_posts"),
             ],
             [
                 InlineKeyboardButton(
-                    "⏸️ Pause Automation" if enabled else "▶️ Resume Automation",
+                    f"{E['pause']} Pause" if (enabled and has_sub) else f"{E['play']} Resume" if has_sub else f"{E['lock']} Automation",
                     callback_data="toggle_automation"
                 )
             ],
-            [InlineKeyboardButton("← Back to Menu", callback_data="menu")]
+            [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_help(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         caption = (
-            "❓ *How It Works*\n\n"
-            "1️⃣ Add this bot as admin to your channel\n"
-            "2️⃣ Pick a content category\n"
-            "3️⃣ Subscribe to a plan\n"
-            "4️⃣ AI posts curated content automatically!\n\n"
-            "Supported categories: Crypto, Tech, AI, Finance\n\n"
-            "Need help? Contact support."
+            f"{E['help']} *How It Works*\n"
+            f"{E['separator']}\n\n"
+            f"*1.* Add this bot as admin to your channel\n"
+            f"*2.* Pick a content category\n"
+            f"*3.* Subscribe to a plan\n"
+            f"*4.* AI posts curated content automatically\n\n"
+            f"{E['arrow']} Categories: Crypto, Tech, AI, Finance\n"
+            f"{E['arrow']} Payments: LTC (auto-detected)\n"
+            f"{E['arrow']} Referral: Earn on every payment\n\n"
+            f"{E['separator']}"
         )
-        
-        keyboard = [[InlineKeyboardButton("← Back to Menu", callback_data="menu")]]
+
+        keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
         return caption, InlineKeyboardMarkup(keyboard)
+
+    # ─── Database helpers ──────────────────────────────────────
 
     async def _get_user_data(self, user_id: int) -> dict[str, Any]:
         rows = await self.db.select("users", {"telegram_user_id": user_id}, limit=1)
@@ -696,7 +838,7 @@ class ManagementBot:
     async def _get_referral_stats(self, user_id: int) -> tuple[int, Decimal]:
         referred_users = await self.db.select("users", {"referrer_telegram_user_id": user_id})
         count = len(referred_users)
-        
+
         ledger = await self.db.select("referral_ledger", {"referrer_telegram_user_id": user_id})
         total_earned = Decimal("0.00")
         for row in ledger:
@@ -756,12 +898,12 @@ class ManagementBot:
     ) -> None:
         menu_msg_id = context.user_data.get("menu_message_id")
         if menu_msg_id:
-            keyboard = [[InlineKeyboardButton("← Back", callback_data=back_callback)]]
+            keyboard = [[InlineKeyboardButton(f"{E['back']} Back", callback_data=back_callback)]]
             try:
                 await context.bot.edit_message_caption(
                     chat_id=update.effective_chat.id,
                     message_id=menu_msg_id,
-                    caption=f"{error_msg}\n\nSend a new value to try again, or tap Back.",
+                    caption=f"{error_msg}\n\nSend a new value or tap Back.",
                     reply_markup=InlineKeyboardMarkup(keyboard),
                     parse_mode="Markdown"
                 )
