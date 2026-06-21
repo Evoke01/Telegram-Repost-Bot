@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import asyncio
 from typing import Any
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -31,8 +32,9 @@ class ManagementBot:
         referrer_code = context.args[0] if context.args else None
         await self._upsert_user(user.id, user.username, referrer_code)
         
-        # Clear state
+        # Clear state and cache
         context.user_data["state"] = None
+        context.user_data["cache"] = None
         
         banner_path = "axora_banner.png"
         caption, reply_markup = await self._render_dashboard(user.id, context)
@@ -89,6 +91,7 @@ class ManagementBot:
             
         elif data == "remove_channel":
             await self._upsert_config(user_id, {"target_channel": None})
+            context.user_data["cache"] = None
             caption, reply_markup = await self._render_channels(user_id, context)
             await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
             
@@ -99,6 +102,7 @@ class ManagementBot:
         elif data.startswith("cat_"):
             category = data.split("_")[1]
             await self._upsert_config(user_id, {"category": category})
+            context.user_data["cache"] = None
             caption, reply_markup = await self._render_categories(user_id, context)
             await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
             
@@ -152,9 +156,10 @@ class ManagementBot:
             await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
             
         elif data == "toggle_automation":
-            config = await self._get_config_data(user_id)
-            current_enabled = config.get("enabled", True)
+            cache = await self._get_cached_data(user_id, context)
+            current_enabled = cache["config_data"].get("enabled", True)
             await self._upsert_config(user_id, {"enabled": not current_enabled})
+            context.user_data["cache"] = None
             caption, reply_markup = await self._render_settings(user_id, context)
             await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
             
@@ -214,7 +219,7 @@ class ManagementBot:
                 return
                 
             await self._upsert_config(user_id, {"target_channel": text})
-            context.user_data["state"] = None
+            context.user_data["cache"] = None
             
             if menu_msg_id:
                 caption, reply_markup = await self._render_channels(user_id, context)
@@ -235,7 +240,7 @@ class ManagementBot:
         elif state == "WAITING_BRANDING_INPUT":
             branding_val = "" if text.lower() in ("none", "empty") else text
             await self._upsert_config(user_id, {"branding_text": branding_val})
-            context.user_data["state"] = None
+            context.user_data["cache"] = None
             
             if menu_msg_id:
                 caption, reply_markup = await self._render_settings(user_id, context)
@@ -267,7 +272,8 @@ class ManagementBot:
                 )
                 return
                 
-            sub_data = await self._get_active_subscription(user_id)
+            cache = await self._get_cached_data(user_id, context)
+            sub_data = cache["sub_data"]
             plan_code = sub_data.get("plan_code", "free")
             plan = get_plan(plan_code) if plan_code != "free" else None
             max_posts = plan.posts_per_day if plan else 3
@@ -282,7 +288,7 @@ class ManagementBot:
                 return
                 
             await self._upsert_config(user_id, {"posts_per_day": posts_val})
-            context.user_data["state"] = None
+            context.user_data["cache"] = None
             
             if menu_msg_id:
                 caption, reply_markup = await self._render_settings(user_id, context)
@@ -300,10 +306,37 @@ class ManagementBot:
                     pass
             await update.message.reply_text("Posts per day updated successfully!")
 
+    async def _get_cached_data(self, user_id: int, context: ContextTypes.DEFAULT_TYPE, force: bool = False) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        cache = context.user_data.get("cache")
+        if cache and not force:
+            timestamp = cache.get("timestamp")
+            if timestamp and (now - timestamp).total_seconds() < 10:
+                return cache
+
+        # Fetch all user relevant details in parallel
+        user_data, config_data, sub_data, (ref_count, ref_earned) = await asyncio.gather(
+            self._get_user_data(user_id),
+            self._get_config_data(user_id),
+            self._get_active_subscription(user_id),
+            self._get_referral_stats(user_id)
+        )
+        cache = {
+            "user_data": user_data,
+            "config_data": config_data,
+            "sub_data": sub_data,
+            "ref_count": ref_count,
+            "ref_earned": ref_earned,
+            "timestamp": now
+        }
+        context.user_data["cache"] = cache
+        return cache
+
     async def _render_dashboard(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        user_data = await self._get_user_data(user_id)
-        config_data = await self._get_config_data(user_id)
-        sub_data = await self._get_active_subscription(user_id)
+        cache = await self._get_cached_data(user_id, context)
+        user_data = cache["user_data"]
+        config_data = cache["config_data"]
+        sub_data = cache["sub_data"]
         
         balance = user_data.get("credit_usd", "0.00")
         
@@ -352,7 +385,8 @@ class ManagementBot:
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_channels(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        config_data = await self._get_config_data(user_id)
+        cache = await self._get_cached_data(user_id, context)
+        config_data = cache["config_data"]
         target_channel = config_data.get("target_channel")
         
         channels_str = f"`{target_channel}`" if target_channel else "None"
@@ -377,7 +411,8 @@ class ManagementBot:
         return caption, InlineKeyboardMarkup(buttons)
 
     async def _render_categories(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        config_data = await self._get_config_data(user_id)
+        cache = await self._get_cached_data(user_id, context)
+        config_data = cache["config_data"]
         current_category = config_data.get("category")
         
         category_str = current_category.capitalize() if current_category else "Not set"
@@ -403,10 +438,10 @@ class ManagementBot:
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_wallet(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        user_data = await self._get_user_data(user_id)
+        cache = await self._get_cached_data(user_id, context)
+        user_data = cache["user_data"]
         balance = user_data.get("credit_usd", "0.00")
-        
-        count, total_earned = await self._get_referral_stats(user_id)
+        total_earned = cache["ref_earned"]
         
         caption = (
             "💰 *Wallet*\n\n"
@@ -460,7 +495,8 @@ class ManagementBot:
             self.settings.invoice_expiry_minutes,
         )
         
-        user_data = await self._get_user_data(user_id)
+        cache = await self._get_cached_data(user_id, context)
+        user_data = cache["user_data"]
         credit_usd = Decimal(str(user_data.get("credit_usd") or 0))
         credit_applied = min(credit_usd, quote.usd_amount)
         payable_usd = quote.usd_amount - credit_applied
@@ -486,6 +522,7 @@ class ManagementBot:
                 {"telegram_user_id": user_id},
                 {"credit_usd": str(credit_usd - credit_applied)},
             )
+            context.user_data["cache"] = None
             from saas_worker import activate_subscription
             await activate_subscription(self.db, invoice)
             
@@ -567,6 +604,10 @@ class ManagementBot:
             await query.answer(text="Payment not detected yet. Please ensure payment is sent and wait for confirmations.", show_alert=True)
 
     async def _render_referral(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+        cache = await self._get_cached_data(user_id, context)
+        count = cache["ref_count"]
+        total_earned = cache["ref_earned"]
+        
         if context.bot.username is None:
             bot_me = await context.bot.get_me()
             bot_username = bot_me.username
@@ -574,7 +615,6 @@ class ManagementBot:
             bot_username = context.bot.username
             
         link = f"https://t.me/{bot_username}?start=ref_{user_id}"
-        count, total_earned = await self._get_referral_stats(user_id)
         
         caption = (
             "🔗 *Referral Program*\n\n"
@@ -588,7 +628,9 @@ class ManagementBot:
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_settings(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        config_data = await self._get_config_data(user_id)
+        cache = await self._get_cached_data(user_id, context)
+        config_data = cache["config_data"]
+        
         posts_per_day = config_data.get("posts_per_day", self.settings.default_posts_per_day)
         branding_text = config_data.get("branding_text", self.settings.default_branding_text)
         enabled = config_data.get("enabled", True)
