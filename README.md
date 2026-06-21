@@ -1,4 +1,4 @@
-# FineClaim Automations
+# Axora Automations
 
 Telegram-first SaaS for automated channel content.
 
@@ -7,7 +7,7 @@ Customers configure a target Telegram channel, choose a category, pay with LTC, 
 ## Current Architecture
 
 - `saas_app.py` starts the management bot and background loops.
-- `management_bot.py` handles `/start`, `/plans`, `/buy`, `/channel`, `/category`, `/status`, and `/referral`.
+- `management_bot.py` handles the interactive inline-button dashboard (channels, categories, wallet, plans, settings, help, and referrals).
 - `saas_worker.py` checks LTC invoices and posts category content for active subscribers.
 - `supabase/schema.sql` creates the Supabase tables.
 - `content_sources.py` fetches RSS/category content and keeps original article images when feeds provide them.
@@ -40,7 +40,7 @@ Recommended defaults:
 
 ```env
 GROQ_MODEL=llama-3.1-8b-instant
-DEFAULT_BRANDING_TEXT=Follow @FineClaim to stay updated.
+DEFAULT_BRANDING_TEXT=
 DEFAULT_POSTS_PER_DAY=3
 INVOICE_EXPIRY_MINUTES=60
 LTC_CONFIRMATIONS_REQUIRED=2
@@ -52,21 +52,11 @@ LOG_LEVEL=INFO
 ## Telegram Customer Flow
 
 1. User starts the platform bot with `/start`.
-2. User sets a target channel:
-   ```text
-   /channel @customerchannel
-   ```
-3. User picks a category:
-   ```text
-   /category crypto
-   ```
-4. User creates a subscription invoice:
-   ```text
-   /buy basic
-   ```
-5. User sends the exact LTC amount to the invoice wallet.
-6. Payment worker confirms the transaction and activates the subscription.
-7. Post worker fetches category content, rewrites it with Groq, and posts to the target channel.
+2. User configures settings and links their target channel directly through the interactive button menu.
+3. User picks a category and plan.
+4. User pays the exact LTC amount to the invoice wallet.
+5. Payment worker confirms the transaction and activates the subscription.
+6. Post worker fetches category content, rewrites it with Groq, and posts to the target channel.
 
 The customer must add the platform bot as admin to the target channel. No source channels are needed.
 

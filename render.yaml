@@ -1,6 +1,6 @@
 services:
   - type: worker
-    name: fineclaim-automations
+    name: axora-automations
     runtime: python
     plan: starter
     buildCommand: pip install -r requirements.txt
@@ -12,7 +12,7 @@ services:
       - key: GROQ_MODEL
         value: llama-3.1-8b-instant
       - key: DEFAULT_BRANDING_TEXT
-        value: Follow @FineClaim to stay updated.
+        value: ""
       - key: DEFAULT_POSTS_PER_DAY
         value: "3"
       - key: INVOICE_EXPIRY_MINUTES

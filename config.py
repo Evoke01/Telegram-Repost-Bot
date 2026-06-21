@@ -78,7 +78,7 @@ def load_settings() -> Settings:
         groq_retry_delay_seconds=_float_env("GROQ_RETRY_DELAY_SECONDS", 2.0),
         branding_text=os.getenv(
             "BRANDING_TEXT",
-            "Follow @FineClaim to stay updated.",
+            "",
         ).strip(),
         dedupe_db_path=os.getenv("DEDUPE_DB_PATH", "posted_messages.sqlite3").strip()
         or "posted_messages.sqlite3",

@@ -29,7 +29,7 @@ REQUIRED_TABLES = [
 
 async def main() -> None:
     print("=" * 50)
-    print("  FineClaim SaaS – Setup Verifier")
+    print("  Axora SaaS – Setup Verifier")
     print("=" * 50)
     errors: list[str] = []
 

@@ -14,7 +14,7 @@ create table if not exists automation_configs (
     target_channel text,
     category text,
     posts_per_day integer not null default 3,
-    branding_text text not null default 'Follow @FineClaim to stay updated.',
+    branding_text text not null default '',
     enabled boolean not null default true,
     last_posted_at timestamptz,
     created_at timestamptz not null default now(),

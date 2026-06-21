@@ -17,7 +17,7 @@ class Poster:
         target_channel: str,
         post_delay_seconds: float = 1.0,
         flood_wait_fallback_seconds: float = 30.0,
-        branding_text: str = "Follow @FineClaim to stay updated.",
+        branding_text: str = "",
         sleep_func: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.client = client

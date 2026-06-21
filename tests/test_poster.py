@@ -30,7 +30,7 @@ async def test_post_text_retries_after_rate_limit() -> None:
     client = FakeClient()
     poster = Poster(
         client,
-        "@fineclaim",
+        "@axora",
         post_delay_seconds=0,
         flood_wait_fallback_seconds=0,
         sleep_func=fake_sleep,
@@ -44,6 +44,6 @@ async def test_post_text_retries_after_rate_limit() -> None:
 
 def test_with_branding_appends_footer() -> None:
     assert (
-        _with_branding("JUST IN: Bitcoin moves", "Follow @FineClaim to stay updated.", 200)
-        == "JUST IN: Bitcoin moves\n\nFollow @FineClaim to stay updated."
+        _with_branding("JUST IN: Bitcoin moves", "Follow @Axora to stay updated.", 200)
+        == "JUST IN: Bitcoin moves\n\nFollow @Axora to stay updated."
     )

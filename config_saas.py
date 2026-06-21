@@ -81,7 +81,7 @@ class SaasSettings:
     ltc_confirmations_required: int = 2
     payment_poll_seconds: int = 300
     post_worker_seconds: int = 300
-    default_branding_text: str = "Follow @FineClaim to stay updated."
+    default_branding_text: str = ""
     default_posts_per_day: int = 3
     category_feeds: dict[str, list[str]] = field(default_factory=lambda: DEFAULT_CATEGORY_FEEDS)
 
@@ -102,7 +102,7 @@ def load_saas_settings() -> SaasSettings:
         post_worker_seconds=_int_env("POST_WORKER_SECONDS", 300),
         default_branding_text=os.getenv(
             "DEFAULT_BRANDING_TEXT",
-            "Follow @FineClaim to stay updated.",
+            "",
         ).strip(),
         default_posts_per_day=_int_env("DEFAULT_POSTS_PER_DAY", 3),
         category_feeds=_json_env("CATEGORY_FEEDS_JSON", DEFAULT_CATEGORY_FEEDS),
