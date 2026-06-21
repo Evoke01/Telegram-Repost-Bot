@@ -615,10 +615,11 @@ class ManagementBot:
             bot_username = context.bot.username
             
         link = f"https://t.me/{bot_username}?start=ref_{user_id}"
+        safe_link = link.replace("_", "\\_")
         
         caption = (
             "🔗 *Referral Program*\n\n"
-            f"Your link:\n{link}\n\n"
+            f"Your link:\n{safe_link}\n\n"
             f"👥 Referred users: *{count}*\n"
             f"💰 Total earned: *${total_earned}*\n\n"
             "Share your link and earn commission on every subscription payment!"
