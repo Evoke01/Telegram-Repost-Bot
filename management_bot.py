@@ -287,11 +287,27 @@ class ManagementBot:
 
             try:
                 chat = await context.bot.get_chat(text)
+                if chat.type != "channel":
+                    await self._send_input_error(
+                        update, context,
+                        f"{E['cross']} Provided chat is not a channel.",
+                        "channels"
+                    )
+                    return
+                
                 member = await context.bot.get_chat_member(chat.id, context.bot.id)
                 if member.status not in ("administrator", "creator"):
                     await self._send_input_error(
                         update, context,
                         f"{E['cross']} Bot is not admin in that channel. Add the bot as admin and try again.",
+                        "channels"
+                    )
+                    return
+                
+                if member.status == "administrator" and not getattr(member, "can_post_messages", True):
+                    await self._send_input_error(
+                        update, context,
+                        f"{E['cross']} Bot lacks 'Post Messages' permission. Enable it and try again.",
                         "channels"
                     )
                     return
