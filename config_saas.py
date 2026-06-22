@@ -78,7 +78,7 @@ class SaasSettings:
     groq_model: str = "llama-3.1-8b-instant"
     ltc_wallet_address: str = ""
     ton_wallet_address: str = "UQCQhaI-WT_spBl8CqoLLM6G2umUwqIEl4rnU1E6Bkn78BsB"
-    trx_wallet_address: str = "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6"
+    usdt_trc20_wallet_address: str = "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6"
     invoice_expiry_minutes: int = 60
     ltc_confirmations_required: int = 2
     payment_poll_seconds: int = 300
@@ -100,7 +100,7 @@ def load_saas_settings() -> SaasSettings:
         or "llama-3.1-8b-instant",
         ltc_wallet_address=os.getenv("LTC_WALLET_ADDRESS", "").strip(),
         ton_wallet_address=os.getenv("TON_WALLET_ADDRESS", "UQCQhaI-WT_spBl8CqoLLM6G2umUwqIEl4rnU1E6Bkn78BsB").strip(),
-        trx_wallet_address=os.getenv("TRX_WALLET_ADDRESS", "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6").strip(),
+        usdt_trc20_wallet_address=os.getenv("USDT_TRC20_WALLET_ADDRESS", os.getenv("TRX_WALLET_ADDRESS", "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6")).strip(),
         invoice_expiry_minutes=_int_env("INVOICE_EXPIRY_MINUTES", 60),
         ltc_confirmations_required=_int_env("LTC_CONFIRMATIONS_REQUIRED", 2),
         payment_poll_seconds=_int_env("PAYMENT_POLL_SECONDS", 300),

@@ -9,10 +9,12 @@ import httpx
 from plans import Plan
 
 
+USDT_TRC20_CONTRACT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+
 DECIMALS = {
     "LTC": Decimal("0.00000001"),
     "TON": Decimal("0.000000001"),
-    "TRX": Decimal("0.000001")
+    "USDT": Decimal("0.000001")
 }
 
 
@@ -24,10 +26,12 @@ class InvoiceQuote:
 
 
 async def fetch_crypto_usd_price(asset: str) -> Decimal:
+    if asset.upper() == "USDT":
+        return Decimal("1.00")
+        
     asset_id = {
         "LTC": "litecoin",
-        "TON": "the-open-network",
-        "TRX": "tron"
+        "TON": "the-open-network"
     }.get(asset.upper(), "litecoin")
     
     async with httpx.AsyncClient(timeout=20) as client:
@@ -44,7 +48,7 @@ def unique_crypto_suffix(user_id: int, asset: str) -> Decimal:
     digest = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()
     suffix_int = int(digest[:6], 16) % 9000 + 1000
     
-    if asset.upper() == "TRX":
+    if asset.upper() == "USDT":
         return Decimal(suffix_int) * Decimal("0.000001")
     elif asset.upper() == "TON":
         return Decimal(suffix_int) * Decimal("0.000000001")
@@ -147,39 +151,45 @@ def find_matching_ton_payment(
     return None
 
 
-# ─── Tron Checker ───
-async def fetch_trx_address_transactions(address: str) -> list[dict[str, Any]]:
+# ─── USDT TRC-20 Checker ───
+async def fetch_usdt_trc20_transactions(address: str) -> list[dict[str, Any]]:
     if not address:
         return []
     async with httpx.AsyncClient(timeout=30) as client:
         response = await client.get(
-            "https://apilist.tronscanapi.com/api/transaction",
-            params={"address": address, "limit": "20"}
+            "https://apilist.tronscanapi.com/api/token_trc20/transfers",
+            params={"limit": "20", "toAddress": address}
         )
     if response.status_code != 200:
         return []
-    return response.json().get("data", [])
+    return response.json().get("token_transfers", [])
 
 
-def find_matching_trx_payment(
+def find_matching_usdt_trc20_payment(
     txs: list[dict[str, Any]],
     wallet_address: str,
-    expected_trx: Decimal | str,
+    expected_usdt: Decimal | str,
 ) -> dict[str, Any] | None:
-    expected_trx = Decimal(str(expected_trx))
-    expected_sun = int((expected_trx * Decimal("1000000")).to_integral_value())
+    expected_usdt = Decimal(str(expected_usdt))
+    expected_units = int((expected_usdt * Decimal("1000000")).to_integral_value())
     for tx in txs:
-        confirmed = tx.get("confirmed")
-        if not confirmed:
+        contract = tx.get("contract_address")
+        if not contract or contract.strip() != USDT_TRC20_CONTRACT:
             continue
-        to_addr = tx.get("toAddress")
+        confirmed = tx.get("confirmed")
+        if confirmed is False:
+            continue
+        to_addr = tx.get("to_address")
         if not to_addr or to_addr.strip() != wallet_address.strip():
             continue
-        amount = int(tx.get("amount") or 0)
-        if amount == expected_sun:
+        try:
+            quant = int(float(tx.get("quant") or 0))
+        except ValueError:
+            continue
+        if quant == expected_units:
             return {
-                "tx_hash": tx.get("hash"),
+                "tx_hash": tx.get("transaction_id"),
                 "confirmations": 1,
-                "amount_crypto": str(expected_trx),
+                "amount_crypto": str(expected_usdt),
             }
     return None

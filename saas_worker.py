@@ -11,8 +11,8 @@ from payments import (
     find_matching_ltc_payment,
     fetch_ton_address_transactions,
     find_matching_ton_payment,
-    fetch_trx_address_transactions,
-    find_matching_trx_payment,
+    fetch_usdt_trc20_transactions,
+    find_matching_usdt_trc20_payment,
 )
 from plans import get_plan
 from rewriter import GroqRewriter, enforce_just_in_prefix
@@ -86,18 +86,18 @@ async def check_pending_crypto_invoices(settings: SaasSettings, db: SupabaseRest
                 settings.ton_wallet_address,
                 invoice["crypto_amount"],
             )
-        elif asset == "TRX":
-            if not settings.trx_wallet_address:
+        elif asset == "USDT":
+            if not settings.usdt_trc20_wallet_address:
                 continue
             if trx_txs is None:
                 try:
-                    trx_txs = await fetch_trx_address_transactions(settings.trx_wallet_address)
+                    trx_txs = await fetch_usdt_trc20_transactions(settings.usdt_trc20_wallet_address)
                 except Exception:
-                    logger.exception("Failed fetching TRX txs")
+                    logger.exception("Failed fetching USDT txs")
                     trx_txs = []
-            payment = find_matching_trx_payment(
+            payment = find_matching_usdt_trc20_payment(
                 trx_txs,
-                settings.trx_wallet_address,
+                settings.usdt_trc20_wallet_address,
                 invoice["crypto_amount"],
             )
 

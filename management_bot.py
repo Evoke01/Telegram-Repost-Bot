@@ -639,7 +639,7 @@ class ManagementBot:
                 InlineKeyboardButton("💎 TON (Toncoin)", callback_data=f"pay_{plan_code}_ton"),
             ],
             [
-                InlineKeyboardButton("❤️ TRX (Tron)", callback_data=f"pay_{plan_code}_trx"),
+                InlineKeyboardButton("🟢 USDT (TRC-20)", callback_data=f"pay_{plan_code}_usdt"),
             ],
             [
                 InlineKeyboardButton("💬 Direct Pay via Admin", url="https://t.me/vevoke"),
@@ -654,7 +654,7 @@ class ManagementBot:
         wallet_address = {
             "LTC": self.settings.ltc_wallet_address,
             "TON": self.settings.ton_wallet_address,
-            "TRX": self.settings.trx_wallet_address,
+            "USDT": self.settings.usdt_trc20_wallet_address,
         }.get(asset)
 
         if not wallet_address:
@@ -747,7 +747,7 @@ class ManagementBot:
         emoji_asset = {
             "LTC": "🪙",
             "TON": "💎",
-            "TRX": "❤️"
+            "USDT": "🟢"
         }.get(asset, E["crypto"])
 
         caption = (
