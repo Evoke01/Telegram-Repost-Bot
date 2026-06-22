@@ -1,0 +1,638 @@
+"""Admin panel for AXORA management bot.
+
+Provides platform-owner controls: user management, subscription/invoice
+browsing, revenue analytics, and broadcast — all inside Telegram.
+"""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Any
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ContextTypes
+
+from config_saas import SaasSettings
+from supabase_client import SupabaseRestClient
+from plans import PLANS, get_plan
+from logger import logger
+
+
+# ─── Emoji map (admin) ───
+A = {
+    "crown":     "👑",
+    "users":     "👥",
+    "subs":      "💳",
+    "invoices":  "🧾",
+    "chart":     "📊",
+    "broadcast": "📢",
+    "back":      "←",
+    "check":     "✅",
+    "cross":     "❌",
+    "arrow":     "▸",
+    "line":      "━",
+    "star":      "⭐",
+    "diamond":   "💎",
+    "balance":   "💰",
+    "active":    "✅",
+    "inactive":  "⭕",
+    "lock":      "🔒",
+    "warn":      "⚠️",
+    "pause":     "⏸️",
+    "play":      "▶️",
+    "link":      "🔗",
+    "channel":   "📢",
+    "category":  "📂",
+    "separator": "━━━━━━━━━━━━━━━━━━━━━",
+    "page":      "📄",
+}
+
+PAGE_SIZE = 8
+
+
+class AdminPanel:
+    """Handles all ``adm_*`` callbacks and ``ADMIN_*`` input states."""
+
+    def __init__(self, settings: SaasSettings, db: SupabaseRestClient) -> None:
+        self.settings = settings
+        self.db = db
+
+    # ─── Auth ──────────────────────────────────────────────────
+    def is_admin(self, username: str | None) -> bool:
+        if not username:
+            return False
+        return username.lower().lstrip("@") in self.settings.admin_usernames
+
+    # ─── /admin entry ──────────────────────────────────────────
+    async def admin_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        if user is None or update.message is None:
+            return
+        if not self.is_admin(user.username):
+            await update.message.reply_text(f"{A['lock']} Access denied.")
+            return
+
+        context.user_data["state"] = None
+        caption, reply_markup = await self._render_admin_dashboard()
+        await update.message.reply_text(
+            text=caption,
+            reply_markup=reply_markup,
+            parse_mode="Markdown",
+        )
+
+    # ─── Callback router ──────────────────────────────────────
+    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        """Route ``adm_*`` callbacks. Returns True if handled."""
+        query = update.callback_query
+        if query is None or not query.data or not query.data.startswith("adm_"):
+            return False
+
+        user = update.effective_user
+        if not self.is_admin(user.username if user else None):
+            await query.answer("Access denied", show_alert=True)
+            return True
+
+        await query.answer()
+        data = query.data
+
+        # Clear admin input state on navigation
+        context.user_data["state"] = None
+
+        try:
+            if data == "adm_home":
+                caption, kb = await self._render_admin_dashboard()
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_users_p"):
+                page = int(data.removeprefix("adm_users_p"))
+                caption, kb = await self._render_user_list(page)
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_user_"):
+                tg_id = int(data.removeprefix("adm_user_"))
+                caption, kb = await self._render_user_detail(tg_id)
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_addcr_"):
+                tg_id = int(data.removeprefix("adm_addcr_"))
+                context.user_data["state"] = f"ADMIN_ADD_CREDIT_{tg_id}"
+                caption = (
+                    f"{A['balance']} *Add Credit*\n\n"
+                    f"User: `{tg_id}`\n\n"
+                    f"Send the amount in USD (e.g. `5.00`):"
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{A['back']} Back", callback_data=f"adm_user_{tg_id}")]
+                ])
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_deductcr_"):
+                tg_id = int(data.removeprefix("adm_deductcr_"))
+                context.user_data["state"] = f"ADMIN_DEDUCT_CREDIT_{tg_id}"
+                caption = (
+                    f"{A['balance']} *Deduct Credit*\n\n"
+                    f"User: `{tg_id}`\n\n"
+                    f"Send the amount in USD to deduct (e.g. `3.00`):"
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{A['back']} Back", callback_data=f"adm_user_{tg_id}")]
+                ])
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_toggle_"):
+                tg_id = int(data.removeprefix("adm_toggle_"))
+                await self._toggle_user_automation(tg_id)
+                caption, kb = await self._render_user_detail(tg_id)
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_subs_active":
+                caption, kb = await self._render_subscriptions("active")
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_subs_expired":
+                caption, kb = await self._render_subscriptions("expired")
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_inv_"):
+                status = data.removeprefix("adm_inv_")
+                caption, kb = await self._render_invoices(status)
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_analytics":
+                caption, kb = await self._render_analytics()
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_broadcast":
+                context.user_data["state"] = "ADMIN_BROADCAST"
+                caption = (
+                    f"{A['broadcast']} *Broadcast Message*\n\n"
+                    "Type the message you want to send to *all* registered users.\n\n"
+                    f"{A['arrow']} Markdown formatting is supported."
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")]
+                ])
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_broadcast_confirm":
+                pending = context.user_data.get("admin_broadcast_text")
+                if not pending:
+                    await query.edit_message_text("No message to send.")
+                    return True
+                sent, failed = await self._broadcast_message(context, pending)
+                context.user_data["admin_broadcast_text"] = None
+                caption = (
+                    f"{A['check']} *Broadcast Complete*\n\n"
+                    f"Sent: *{sent}*\n"
+                    f"Failed: *{failed}*"
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")]
+                ])
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_broadcast_cancel":
+                context.user_data["admin_broadcast_text"] = None
+                caption, kb = await self._render_admin_dashboard()
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+        except Exception:
+            logger.exception("Admin panel callback error")
+            try:
+                caption, kb = await self._render_admin_dashboard()
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+            except Exception:
+                pass
+
+        return True
+
+    # ─── Text input handler ────────────────────────────────────
+    async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        """Handle admin text inputs. Returns True if handled."""
+        state = context.user_data.get("state", "")
+        if not state or not state.startswith("ADMIN_"):
+            return False
+
+        user = update.effective_user
+        if not self.is_admin(user.username if user else None):
+            return False
+
+        text = update.message.text.strip()
+
+        try:
+            await context.bot.delete_message(
+                chat_id=update.effective_chat.id,
+                message_id=update.message.message_id,
+            )
+        except Exception:
+            pass
+
+        if state.startswith("ADMIN_ADD_CREDIT_"):
+            tg_id = int(state.removeprefix("ADMIN_ADD_CREDIT_"))
+            try:
+                amount = round(float(text), 2)
+                if amount <= 0:
+                    raise ValueError()
+            except ValueError:
+                await update.message.reply_text(f"{A['cross']} Invalid amount. Send a positive number.")
+                return True
+            await self._adjust_credit(tg_id, amount)
+            context.user_data["state"] = None
+            caption, kb = await self._render_user_detail(tg_id)
+            caption = f"{A['check']} *Added ${amount:.2f} credit*\n\n{caption}"
+            await update.message.reply_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+            return True
+
+        elif state.startswith("ADMIN_DEDUCT_CREDIT_"):
+            tg_id = int(state.removeprefix("ADMIN_DEDUCT_CREDIT_"))
+            try:
+                amount = round(float(text), 2)
+                if amount <= 0:
+                    raise ValueError()
+            except ValueError:
+                await update.message.reply_text(f"{A['cross']} Invalid amount. Send a positive number.")
+                return True
+            await self._adjust_credit(tg_id, -amount)
+            context.user_data["state"] = None
+            caption, kb = await self._render_user_detail(tg_id)
+            caption = f"{A['check']} *Deducted ${amount:.2f} credit*\n\n{caption}"
+            await update.message.reply_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+            return True
+
+        elif state == "ADMIN_BROADCAST":
+            context.user_data["admin_broadcast_text"] = text
+            context.user_data["state"] = None
+            users = await self.db.select("users")
+            caption = (
+                f"{A['warn']} *Confirm Broadcast*\n\n"
+                f"This will send to *{len(users)}* users:\n\n"
+                f"─────────────\n"
+                f"{text}\n"
+                f"─────────────\n"
+            )
+            kb = InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton(f"{A['check']} Send", callback_data="adm_broadcast_confirm"),
+                    InlineKeyboardButton(f"{A['cross']} Cancel", callback_data="adm_broadcast_cancel"),
+                ]
+            ])
+            await update.message.reply_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+            return True
+
+        return False
+
+    # ─── Screen renderers ──────────────────────────────────────
+
+    async def _render_admin_dashboard(self) -> tuple[str, InlineKeyboardMarkup]:
+        users = await self.db.select("users")
+        subs = await self.db.select("subscriptions", {"status": "active"})
+        invoices_paid = await self.db.select("invoices", {"status": "paid"})
+
+        total_users = len(users)
+        active_subs = len([s for s in subs if _not_expired(s.get("expires_at", ""))])
+        total_revenue = sum(float(inv.get("usd_amount") or 0) for inv in invoices_paid)
+
+        caption = (
+            f"{A['crown']} *AXORA Admin Panel*\n"
+            f"{A['separator']}\n\n"
+            f"{A['users']}  Total Users: *{total_users}*\n"
+            f"{A['subs']}  Active Subs: *{active_subs}*\n"
+            f"{A['chart']}  Revenue: *${total_revenue:,.2f}*\n\n"
+            f"{A['separator']}"
+        )
+
+        keyboard = [
+            [
+                InlineKeyboardButton(f"{A['users']} Users", callback_data="adm_users_p0"),
+                InlineKeyboardButton(f"{A['subs']} Subscriptions", callback_data="adm_subs_active"),
+            ],
+            [
+                InlineKeyboardButton(f"{A['invoices']} Invoices", callback_data="adm_inv_paid"),
+                InlineKeyboardButton(f"{A['chart']} Analytics", callback_data="adm_analytics"),
+            ],
+            [
+                InlineKeyboardButton(f"{A['broadcast']} Broadcast", callback_data="adm_broadcast"),
+            ],
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    async def _render_user_list(self, page: int) -> tuple[str, InlineKeyboardMarkup]:
+        users = await self.db.select("users")
+        users.sort(key=lambda u: u.get("created_at", ""), reverse=True)
+
+        total = len(users)
+        total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+        page = max(0, min(page, total_pages - 1))
+        start = page * PAGE_SIZE
+        page_users = users[start:start + PAGE_SIZE]
+
+        lines = [
+            f"{A['users']} *Users* — Page {page + 1}/{total_pages}\n"
+            f"{A['separator']}\n"
+        ]
+        for u in page_users:
+            tg_id = u.get("telegram_user_id")
+            uname = u.get("username") or "—"
+            credit = u.get("credit_usd", "0.00")
+            lines.append(f"{A['arrow']} `{tg_id}` @{uname} — ${credit}")
+
+        if not page_users:
+            lines.append("No users found.")
+
+        caption = "\n".join(lines) + f"\n\n{A['separator']}"
+
+        buttons: list[list[InlineKeyboardButton]] = []
+
+        # User detail buttons (2 per row)
+        row: list[InlineKeyboardButton] = []
+        for u in page_users:
+            tg_id = u.get("telegram_user_id")
+            uname = u.get("username") or str(tg_id)
+            row.append(InlineKeyboardButton(f"@{uname}", callback_data=f"adm_user_{tg_id}"))
+            if len(row) == 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+
+        # Pagination
+        nav: list[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("◀ Prev", callback_data=f"adm_users_p{page - 1}"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ▶", callback_data=f"adm_users_p{page + 1}"))
+        if nav:
+            buttons.append(nav)
+
+        buttons.append([InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")])
+        return caption, InlineKeyboardMarkup(buttons)
+
+    async def _render_user_detail(self, tg_id: int) -> tuple[str, InlineKeyboardMarkup]:
+        users = await self.db.select("users", {"telegram_user_id": tg_id}, limit=1)
+        user = users[0] if users else {}
+
+        configs = await self.db.select("automation_configs", {"telegram_user_id": tg_id}, limit=1)
+        config = configs[0] if configs else {}
+
+        subs = await self.db.select(
+            "subscriptions",
+            {"telegram_user_id": tg_id, "status": "active"},
+            order="expires_at.desc",
+            limit=1,
+        )
+        sub = subs[0] if subs else {}
+
+        username = user.get("username") or "—"
+        credit = user.get("credit_usd", "0.00")
+        referrer = user.get("referrer_telegram_user_id") or "—"
+        created = _short_dt(user.get("created_at", ""))
+
+        channel = config.get("target_channel") or "—"
+        category = (config.get("category") or "—").capitalize()
+        posts_day = config.get("posts_per_day", "—")
+        enabled = config.get("enabled", True)
+        automation_str = f"{A['active']} On" if enabled else f"{A['pause']} Off"
+
+        if sub and sub.get("plan_code"):
+            try:
+                plan = get_plan(sub["plan_code"])
+                plan_str = f"{plan.name}"
+                expires = _short_dt(sub.get("expires_at", ""))
+                sub_line = f"{A['active']} {plan_str} (expires {expires})"
+            except ValueError:
+                sub_line = f"{A['inactive']} Unknown plan"
+        else:
+            sub_line = f"{A['inactive']} None"
+
+        caption = (
+            f"{A['users']} *User Detail*\n"
+            f"{A['separator']}\n\n"
+            f"{A['arrow']}  ID: `{tg_id}`\n"
+            f"{A['arrow']}  Username: @{username}\n"
+            f"{A['arrow']}  Credit: *${credit}*\n"
+            f"{A['arrow']}  Referrer: `{referrer}`\n"
+            f"{A['arrow']}  Joined: {created}\n\n"
+            f"{A['subs']}  Plan: {sub_line}\n"
+            f"{A['channel']}  Channel: `{channel}`\n"
+            f"{A['category']}  Category: *{category}*\n"
+            f"{A['arrow']}  Posts/day: *{posts_day}*\n"
+            f"{A['arrow']}  Automation: {automation_str}\n\n"
+            f"{A['separator']}"
+        )
+
+        keyboard = [
+            [
+                InlineKeyboardButton(f"{A['balance']} Add Credit", callback_data=f"adm_addcr_{tg_id}"),
+                InlineKeyboardButton(f"{A['balance']} Deduct", callback_data=f"adm_deductcr_{tg_id}"),
+            ],
+            [
+                InlineKeyboardButton(
+                    f"{A['pause']} Pause" if enabled else f"{A['play']} Resume",
+                    callback_data=f"adm_toggle_{tg_id}",
+                ),
+            ],
+            [InlineKeyboardButton(f"{A['back']} Users", callback_data="adm_users_p0")],
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    async def _render_subscriptions(self, status: str) -> tuple[str, InlineKeyboardMarkup]:
+        subs = await self.db.select("subscriptions", {"status": status}, order="expires_at.desc")
+
+        title = "Active" if status == "active" else "Expired"
+        lines = [
+            f"{A['subs']} *{title} Subscriptions* ({len(subs)})\n"
+            f"{A['separator']}\n"
+        ]
+
+        shown = subs[:15]
+        for s in shown:
+            tg_id = s.get("telegram_user_id")
+            plan_code = s.get("plan_code", "?")
+            expires = _short_dt(s.get("expires_at", ""))
+            expired_flag = "" if _not_expired(s.get("expires_at", "")) else " ⚠️"
+            lines.append(f"{A['arrow']} `{tg_id}` — {plan_code.upper()} → {expires}{expired_flag}")
+
+        if not shown:
+            lines.append("No subscriptions found.")
+        elif len(subs) > 15:
+            lines.append(f"\n_...and {len(subs) - 15} more_")
+
+        caption = "\n".join(lines) + f"\n\n{A['separator']}"
+
+        keyboard = [
+            [
+                InlineKeyboardButton(
+                    f"{'✅ ' if status == 'active' else ''}Active",
+                    callback_data="adm_subs_active",
+                ),
+                InlineKeyboardButton(
+                    f"{'✅ ' if status == 'expired' else ''}Expired",
+                    callback_data="adm_subs_expired",
+                ),
+            ],
+            [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")],
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    async def _render_invoices(self, status: str) -> tuple[str, InlineKeyboardMarkup]:
+        invoices = await self.db.select("invoices", {"status": status})
+        invoices.sort(key=lambda i: i.get("created_at", ""), reverse=True)
+
+        status_label = status.capitalize()
+        lines = [
+            f"{A['invoices']} *{status_label} Invoices* ({len(invoices)})\n"
+            f"{A['separator']}\n"
+        ]
+
+        shown = invoices[:15]
+        for inv in shown:
+            tg_id = inv.get("telegram_user_id")
+            plan = inv.get("plan_code", "?").upper()
+            usd = inv.get("usd_amount", "0")
+            date = _short_dt(inv.get("created_at", ""))
+            tx = inv.get("tx_hash")
+            tx_str = f" `{tx[:10]}…`" if tx else ""
+            lines.append(f"{A['arrow']} `{tg_id}` — {plan} ${usd}{tx_str} — {date}")
+
+        if not shown:
+            lines.append("No invoices found.")
+        elif len(invoices) > 15:
+            lines.append(f"\n_...and {len(invoices) - 15} more_")
+
+        caption = "\n".join(lines) + f"\n\n{A['separator']}"
+
+        keyboard = [
+            [
+                InlineKeyboardButton(f"{'✅ ' if status == 'paid' else ''}Paid", callback_data="adm_inv_paid"),
+                InlineKeyboardButton(f"{'✅ ' if status == 'pending' else ''}Pending", callback_data="adm_inv_pending"),
+                InlineKeyboardButton(f"{'✅ ' if status == 'expired' else ''}Expired", callback_data="adm_inv_expired"),
+            ],
+            [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")],
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    async def _render_analytics(self) -> tuple[str, InlineKeyboardMarkup]:
+        users = await self.db.select("users")
+        subs = await self.db.select("subscriptions", {"status": "active"})
+        invoices_paid = await self.db.select("invoices", {"status": "paid"})
+        referral_ledger = await self.db.select("referral_ledger")
+        configs = await self.db.select("automation_configs")
+
+        total_users = len(users)
+        active_subs = len([s for s in subs if _not_expired(s.get("expires_at", ""))])
+
+        total_revenue = Decimal("0")
+        revenue_basic = Decimal("0")
+        revenue_pro = Decimal("0")
+        for inv in invoices_paid:
+            amt = Decimal(str(inv.get("usd_amount") or 0))
+            total_revenue += amt
+            if inv.get("plan_code") == "basic":
+                revenue_basic += amt
+            elif inv.get("plan_code") == "pro":
+                revenue_pro += amt
+
+        total_referral = sum(float(r.get("credit_usd") or 0) for r in referral_ledger)
+        total_channels = len([c for c in configs if c.get("target_channel")])
+        automation_on = len([c for c in configs if c.get("enabled", True) and c.get("target_channel")])
+
+        caption = (
+            f"{A['chart']} *Analytics*\n"
+            f"{A['separator']}\n\n"
+            f"*Users*\n"
+            f"{A['arrow']}  Total: *{total_users}*\n"
+            f"{A['arrow']}  Active subs: *{active_subs}*\n"
+            f"{A['arrow']}  Conversion: *{_pct(active_subs, total_users)}*\n\n"
+            f"*Revenue*\n"
+            f"{A['arrow']}  Total: *${total_revenue:,.2f}*\n"
+            f"{A['arrow']}  Basic: *${revenue_basic:,.2f}*\n"
+            f"{A['arrow']}  Pro: *${revenue_pro:,.2f}*\n"
+            f"{A['arrow']}  Avg per user: *${_avg(total_revenue, len(invoices_paid))}*\n\n"
+            f"*Referrals*\n"
+            f"{A['arrow']}  Total payouts: *${total_referral:,.2f}*\n"
+            f"{A['arrow']}  Referral entries: *{len(referral_ledger)}*\n\n"
+            f"*Automation*\n"
+            f"{A['arrow']}  Channels set: *{total_channels}*\n"
+            f"{A['arrow']}  Automation on: *{automation_on}*\n\n"
+            f"{A['separator']}"
+        )
+
+        keyboard = [
+            [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")]
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    # ─── Admin actions ─────────────────────────────────────────
+
+    async def _adjust_credit(self, tg_id: int, amount: float) -> None:
+        users = await self.db.select("users", {"telegram_user_id": tg_id}, limit=1)
+        if not users:
+            return
+        current = float(users[0].get("credit_usd") or 0)
+        new_credit = max(0, round(current + amount, 2))
+        await self.db.update(
+            "users",
+            {"telegram_user_id": tg_id},
+            {"credit_usd": str(new_credit)},
+        )
+
+    async def _toggle_user_automation(self, tg_id: int) -> None:
+        configs = await self.db.select("automation_configs", {"telegram_user_id": tg_id}, limit=1)
+        if not configs:
+            return
+        current = configs[0].get("enabled", True)
+        await self.db.update(
+            "automation_configs",
+            {"id": configs[0]["id"]},
+            {"enabled": not current},
+        )
+
+    async def _broadcast_message(self, context: ContextTypes.DEFAULT_TYPE, text: str) -> tuple[int, int]:
+        users = await self.db.select("users")
+        sent = 0
+        failed = 0
+        for user in users:
+            tg_id = user.get("telegram_user_id")
+            if not tg_id:
+                continue
+            try:
+                await context.bot.send_message(chat_id=tg_id, text=text, parse_mode="Markdown")
+                sent += 1
+            except Exception:
+                failed += 1
+        return sent, failed
+
+
+# ─── Helpers ───────────────────────────────────────────────
+
+def _not_expired(value: str) -> bool:
+    if not value:
+        return False
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt > datetime.now(timezone.utc)
+    except Exception:
+        return False
+
+
+def _short_dt(value: str) -> str:
+    if not value:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.strftime("%d %b %Y")
+    except Exception:
+        return "—"
+
+
+def _pct(part: int, total: int) -> str:
+    if total == 0:
+        return "0%"
+    return f"{part / total * 100:.1f}%"
+
+
+def _avg(total: Decimal, count: int) -> str:
+    if count == 0:
+        return "$0.00"
+    return f"${total / count:,.2f}"

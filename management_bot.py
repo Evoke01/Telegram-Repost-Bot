@@ -6,6 +6,7 @@ from typing import Any
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
 
+from admin_panel import AdminPanel
 from config_saas import SaasSettings
 from payments import build_invoice_quote, fetch_ltc_usd_price
 from plans import PLANS, get_plan
@@ -55,10 +56,12 @@ class ManagementBot:
     def __init__(self, settings: SaasSettings, db: SupabaseRestClient) -> None:
         self.settings = settings
         self.db = db
+        self.admin = AdminPanel(settings, db)
 
     def build_application(self) -> Application:
         app = Application.builder().token(self.settings.platform_bot_token).build()
         app.add_handler(CommandHandler("start", self.start))
+        app.add_handler(CommandHandler("admin", self.admin.admin_command))
         app.add_handler(CallbackQueryHandler(self.handle_callback))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_message))
         return app
@@ -100,6 +103,11 @@ class ManagementBot:
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
         if query is None:
+            return
+
+        # Route admin callbacks first
+        if query.data and query.data.startswith("adm_"):
+            await self.admin.handle_callback(update, context)
             return
 
         await query.answer()
@@ -240,7 +248,12 @@ class ManagementBot:
         if user is None or update.message is None or not update.message.text:
             return
 
+        # Route admin text states first
         state = context.user_data.get("state")
+        if state and state.startswith("ADMIN_"):
+            await self.admin.handle_message(update, context)
+            return
+
         if not state:
             return
 
@@ -425,49 +438,50 @@ class ManagementBot:
         config_data = cache["config_data"]
         sub_data = cache["sub_data"]
 
-        balance = user_data.get("credit_usd", "0.00")
+        try:
+            balance = f"{float(user_data.get('credit_usd') or 0.0)}"
+        except ValueError:
+            balance = "0.0"
+            
         has_sub = self._has_active_sub(cache)
 
         if has_sub:
             plan = get_plan(sub_data.get("plan_code", "basic"))
-            plan_str = f"{E['active']} {plan.name}"
+            plan_str = f"{plan.name} (Active)"
         else:
-            plan_str = f"{E['inactive']} No Plan"
+            plan_str = "Free (Inactive)"
 
         target_channel = config_data.get("target_channel")
-        ch_str = f"`{target_channel}`" if target_channel else "—"
+        ch_str = f"1 connected ({target_channel})" if target_channel else "0 connected"
 
         category = config_data.get("category")
-        cat_str = category.capitalize() if category else "—"
-
-        ref_count = cache["ref_count"]
+        cat_str = category.capitalize() if category else "None"
 
         caption = (
-            f"{E['dash']} *AXORA Dashboard*\n"
-            f"{E['separator']}\n\n"
-            f"{E['balance']}  Balance ─ *${balance}*\n"
-            f"{E['plan']}  Plan ─ *{plan_str}*\n"
-            f"{E['channel']}  Channel ─ {ch_str}\n"
-            f"{E['category']}  Category ─ *{cat_str}*\n"
-            f"{E['ref']}  Referrals ─ *{ref_count}*\n\n"
-            f"{E['separator']}"
+            f"🚀 *Welcome to Axora Dashboard*\n\n"
+            f"The #1 automated Telegram channel content bot.\n"
+            f"AI-powered news posts delivered to your channel.\n\n"
+            f"💰 Balance: ${balance}\n"
+            f"📊 Plan: {plan_str}\n"
+            f"📢 Channels: {ch_str}\n"
+            f"📂 Category: {cat_str}"
         )
 
         keyboard = [
             [
-                InlineKeyboardButton(f"{E['channel']} Channels", callback_data="channels"),
-                InlineKeyboardButton(f"{E['category']} Categories", callback_data="categories"),
+                InlineKeyboardButton("📢 My Channels", callback_data="channels"),
+                InlineKeyboardButton("📂 Categories", callback_data="categories"),
             ],
             [
-                InlineKeyboardButton(f"{E['wallet']} Wallet", callback_data="wallet"),
-                InlineKeyboardButton(f"{E['crown']} Plans", callback_data="plans"),
+                InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
+                InlineKeyboardButton("📊 Plans", callback_data="plans"),
             ],
             [
-                InlineKeyboardButton(f"{E['link']} Referral", callback_data="referral"),
-                InlineKeyboardButton(f"{E['settings']} Settings", callback_data="settings"),
+                InlineKeyboardButton("🔗 Referral", callback_data="referral"),
+                InlineKeyboardButton("⚙️ Settings", callback_data="settings"),
             ],
             [
-                InlineKeyboardButton(f"{E['help']} Help", callback_data="help"),
+                InlineKeyboardButton("❓ Help", callback_data="help"),
             ]
         ]
         return caption, InlineKeyboardMarkup(keyboard)

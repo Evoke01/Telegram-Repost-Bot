@@ -83,6 +83,7 @@ class SaasSettings:
     post_worker_seconds: int = 300
     default_branding_text: str = ""
     default_posts_per_day: int = 3
+    admin_usernames: list[str] = field(default_factory=lambda: ["vevoke"])
     category_feeds: dict[str, list[str]] = field(default_factory=lambda: DEFAULT_CATEGORY_FEEDS)
 
 
@@ -105,5 +106,10 @@ def load_saas_settings() -> SaasSettings:
             "",
         ).strip(),
         default_posts_per_day=_int_env("DEFAULT_POSTS_PER_DAY", 3),
+        admin_usernames=[
+            u.strip().lower().lstrip("@")
+            for u in os.getenv("ADMIN_USERNAMES", "vevoke").split(",")
+            if u.strip()
+        ],
         category_feeds=_json_env("CATEGORY_FEEDS_JSON", DEFAULT_CATEGORY_FEEDS),
     )
