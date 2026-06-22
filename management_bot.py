@@ -8,7 +8,7 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Mess
 
 from admin_panel import AdminPanel
 from config_saas import SaasSettings
-from payments import build_invoice_quote, fetch_ltc_usd_price
+from payments import build_invoice_quote, fetch_crypto_usd_price
 from plans import PLANS, get_plan
 from supabase_client import SupabaseRestClient
 
@@ -165,7 +165,14 @@ class ManagementBot:
 
             elif data.startswith("buy_"):
                 plan_code = data.split("_", 1)[1]
-                caption, reply_markup = await self._handle_buy(user_id, plan_code, context)
+                caption, reply_markup = await self._render_currency_select(plan_code)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data.startswith("pay_"):
+                parts = data.split("_")
+                plan_code = parts[1]
+                asset = parts[2].upper()
+                caption, reply_markup = await self._handle_buy(user_id, plan_code, asset, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data.startswith("check_invoice_"):
@@ -617,17 +624,63 @@ class ManagementBot:
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
-    async def _handle_buy(self, user_id: int, plan_code: str, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        if not self.settings.ltc_wallet_address:
-            caption = f"{E['cross']} Payments not configured. Contact admin."
-            keyboard = [[InlineKeyboardButton(f"{E['back']} Plans", callback_data="plans")]]
+    async def _render_currency_select(self, plan_code: str) -> tuple[str, InlineKeyboardMarkup]:
+        plan = get_plan(plan_code)
+        caption = (
+            f"🛒 *Select Payment Currency*\n\n"
+            f"Plan: *{plan.name}* (${plan.monthly_usd}/mo)\n\n"
+            "Select your preferred cryptocurrency below to generate an invoice:"
+        )
+        keyboard = [
+            [
+                InlineKeyboardButton("🪙 LTC (Litecoin)", callback_data=f"pay_{plan_code}_ltc"),
+            ],
+            [
+                InlineKeyboardButton("💎 TON (Toncoin)", callback_data=f"pay_{plan_code}_ton"),
+            ],
+            [
+                InlineKeyboardButton("❤️ TRX (Tron)", callback_data=f"pay_{plan_code}_trx"),
+            ],
+            [
+                InlineKeyboardButton("💬 Direct Pay via Admin", url="https://t.me/vevoke"),
+            ],
+            [
+                InlineKeyboardButton(f"{E['back']} Back to Plans", callback_data="plans")
+            ]
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    async def _handle_buy(self, user_id: int, plan_code: str, asset: str, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+        wallet_address = {
+            "LTC": self.settings.ltc_wallet_address,
+            "TON": self.settings.ton_wallet_address,
+            "TRX": self.settings.trx_wallet_address,
+        }.get(asset)
+
+        if not wallet_address:
+            caption = f"{E['cross']} Payments for {asset} not configured. Contact admin."
+            keyboard = [
+                [InlineKeyboardButton("💬 Direct Pay / Contact Admin", url="https://t.me/vevoke")],
+                [InlineKeyboardButton(f"{E['back']} Plans", callback_data="plans")]
+            ]
             return caption, InlineKeyboardMarkup(keyboard)
 
         plan = get_plan(plan_code)
-        price = await fetch_ltc_usd_price()
+        try:
+            price = await fetch_crypto_usd_price(asset)
+        except Exception:
+            logger.exception("Failed to fetch price")
+            caption = f"{E['cross']} Failed to fetch {asset} exchange rate. Try again later."
+            keyboard = [
+                [InlineKeyboardButton("💬 Direct Pay / Contact Admin", url="https://t.me/vevoke")],
+                [InlineKeyboardButton(f"{E['back']} Plans", callback_data="plans")]
+            ]
+            return caption, InlineKeyboardMarkup(keyboard)
+
         quote = build_invoice_quote(
             plan, price, user_id,
             self.settings.invoice_expiry_minutes,
+            asset=asset,
         )
 
         cache = await self._get_cached_data(user_id, context)
@@ -644,9 +697,9 @@ class ManagementBot:
                     "plan_code": plan.code,
                     "usd_amount": str(quote.usd_amount),
                     "credit_applied_usd": str(credit_applied),
-                    "crypto_asset": "LTC",
+                    "crypto_asset": asset,
                     "crypto_amount": "0",
-                    "wallet_address": self.settings.ltc_wallet_address,
+                    "wallet_address": wallet_address,
                     "status": "paid",
                     "expires_at": quote.expires_at.isoformat(),
                     "paid_at": datetime.now(timezone.utc).isoformat(),
@@ -668,9 +721,10 @@ class ManagementBot:
             keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
             return caption, InlineKeyboardMarkup(keyboard)
 
-        adjusted_ltc = build_invoice_quote(
+        adjusted_quote = build_invoice_quote(
             plan, price, user_id,
             self.settings.invoice_expiry_minutes,
+            asset=asset,
             usd_override=payable_usd,
         )
         invoice = await self.db.insert(
@@ -680,22 +734,28 @@ class ManagementBot:
                 "plan_code": plan.code,
                 "usd_amount": str(quote.usd_amount),
                 "credit_applied_usd": str(credit_applied),
-                "crypto_asset": "LTC",
-                "crypto_amount": str(adjusted_ltc.ltc_amount),
-                "wallet_address": self.settings.ltc_wallet_address,
+                "crypto_asset": asset,
+                "crypto_amount": str(adjusted_quote.crypto_amount),
+                "wallet_address": wallet_address,
                 "status": "pending",
-                "expires_at": adjusted_ltc.expires_at.isoformat(),
+                "expires_at": adjusted_quote.expires_at.isoformat(),
             },
         )
 
         credit_line = f"\nCredit applied: *${credit_applied}*" if credit_applied > 0 else ""
 
+        emoji_asset = {
+            "LTC": "🪙",
+            "TON": "💎",
+            "TRX": "❤️"
+        }.get(asset, E["crypto"])
+
         caption = (
-            f"{E['crypto']} *LTC Invoice*\n"
+            f"{emoji_asset} *{asset} Invoice*\n"
             f"{E['separator']}\n\n"
             f"Plan: *{plan.name}*{credit_line}\n\n"
-            f"Send exactly:\n`{adjusted_ltc.ltc_amount}` LTC\n\n"
-            f"To:\n`{self.settings.ltc_wallet_address}`\n\n"
+            f"Send exactly:\n`{adjusted_quote.crypto_amount}` {asset}\n\n"
+            f"To:\n`{wallet_address}`\n\n"
             f"{E['arrow']} Expires in {self.settings.invoice_expiry_minutes} min\n"
             f"{E['arrow']} Auto-detected after confirmations\n\n"
             f"{E['separator']}"
@@ -703,6 +763,7 @@ class ManagementBot:
 
         keyboard = [
             [InlineKeyboardButton(f"{E['check']} Check Payment", callback_data=f"check_invoice_{invoice.get('id')}")],
+            [InlineKeyboardButton("💬 Direct Pay / Contact Admin", url="https://t.me/vevoke")],
             [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -726,9 +787,9 @@ class ManagementBot:
             keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
             await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
         else:
-            from saas_worker import check_pending_ltc_invoices
+            from saas_worker import check_pending_crypto_invoices
             try:
-                await check_pending_ltc_invoices(self.settings, self.db)
+                await check_pending_crypto_invoices(self.settings, self.db)
                 recheck_rows = await self.db.select("invoices", {"id": invoice_id}, limit=1)
                 if recheck_rows and recheck_rows[0].get("status") == "paid":
                     await query.answer(text="Paid & activated!", show_alert=True)

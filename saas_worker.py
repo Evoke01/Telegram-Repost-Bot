@@ -6,7 +6,14 @@ from bot_poster import BotPoster
 from config_saas import SaasSettings
 from content_sources import ContentItem, fetch_category_items
 from logger import logger
-from payments import fetch_ltc_address_transactions, find_matching_payment
+from payments import (
+    fetch_ltc_address_transactions,
+    find_matching_ltc_payment,
+    fetch_ton_address_transactions,
+    find_matching_ton_payment,
+    fetch_trx_address_transactions,
+    find_matching_trx_payment,
+)
 from plans import get_plan
 from rewriter import GroqRewriter, enforce_just_in_prefix
 from supabase_client import SupabaseRestClient
@@ -15,7 +22,7 @@ from supabase_client import SupabaseRestClient
 async def payment_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
     while True:
         try:
-            await check_pending_ltc_invoices(settings, db)
+            await check_pending_crypto_invoices(settings, db)
         except Exception:
             logger.exception("Payment loop failed")
         await asyncio.sleep(settings.payment_poll_seconds)
@@ -32,26 +39,71 @@ async def post_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
         await asyncio.sleep(settings.post_worker_seconds)
 
 
-async def check_pending_ltc_invoices(settings: SaasSettings, db: SupabaseRestClient) -> None:
-    if not settings.ltc_wallet_address:
-        return
-    invoices = await db.select("invoices", {"status": "pending", "crypto_asset": "LTC"})
+async def check_pending_crypto_invoices(settings: SaasSettings, db: SupabaseRestClient) -> None:
+    invoices = await db.select("invoices", {"status": "pending"})
     if not invoices:
         return
-    txs = await fetch_ltc_address_transactions(settings.ltc_wallet_address)
+        
+    ltc_txs = None
+    ton_txs = None
+    trx_txs = None
+
     for invoice in invoices:
         expires_at = datetime.fromisoformat(invoice["expires_at"].replace("Z", "+00:00"))
         if expires_at < datetime.now(timezone.utc):
             await db.update("invoices", {"id": invoice["id"]}, {"status": "expired"})
             continue
-        payment = find_matching_payment(
-            txs,
-            settings.ltc_wallet_address,
-            invoice["crypto_amount"],
-            settings.ltc_confirmations_required,
-        )
+            
+        asset = invoice.get("crypto_asset", "LTC").upper()
+        payment = None
+        
+        if asset == "LTC":
+            if not settings.ltc_wallet_address:
+                continue
+            if ltc_txs is None:
+                try:
+                    ltc_txs = await fetch_ltc_address_transactions(settings.ltc_wallet_address)
+                except Exception:
+                    logger.exception("Failed fetching LTC txs")
+                    ltc_txs = []
+            payment = find_matching_ltc_payment(
+                ltc_txs,
+                settings.ltc_wallet_address,
+                invoice["crypto_amount"],
+                settings.ltc_confirmations_required,
+            )
+        elif asset == "TON":
+            if not settings.ton_wallet_address:
+                continue
+            if ton_txs is None:
+                try:
+                    ton_txs = await fetch_ton_address_transactions(settings.ton_wallet_address)
+                except Exception:
+                    logger.exception("Failed fetching TON txs")
+                    ton_txs = []
+            payment = find_matching_ton_payment(
+                ton_txs,
+                settings.ton_wallet_address,
+                invoice["crypto_amount"],
+            )
+        elif asset == "TRX":
+            if not settings.trx_wallet_address:
+                continue
+            if trx_txs is None:
+                try:
+                    trx_txs = await fetch_trx_address_transactions(settings.trx_wallet_address)
+                except Exception:
+                    logger.exception("Failed fetching TRX txs")
+                    trx_txs = []
+            payment = find_matching_trx_payment(
+                trx_txs,
+                settings.trx_wallet_address,
+                invoice["crypto_amount"],
+            )
+
         if not payment:
             continue
+            
         await db.update(
             "invoices",
             {"id": invoice["id"]},

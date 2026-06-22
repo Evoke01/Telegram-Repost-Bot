@@ -9,51 +9,72 @@ import httpx
 from plans import Plan
 
 
-LTC_DECIMALS = Decimal("0.00000001")
+DECIMALS = {
+    "LTC": Decimal("0.00000001"),
+    "TON": Decimal("0.000000001"),
+    "TRX": Decimal("0.000001")
+}
 
 
 @dataclass(frozen=True)
 class InvoiceQuote:
     usd_amount: Decimal
-    ltc_amount: Decimal
+    crypto_amount: Decimal
     expires_at: datetime
 
 
-async def fetch_ltc_usd_price() -> Decimal:
+async def fetch_crypto_usd_price(asset: str) -> Decimal:
+    asset_id = {
+        "LTC": "litecoin",
+        "TON": "the-open-network",
+        "TRX": "tron"
+    }.get(asset.upper(), "litecoin")
+    
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.get(
             "https://api.coingecko.com/api/v3/simple/price",
-            params={"ids": "litecoin", "vs_currencies": "usd"},
+            params={"ids": asset_id, "vs_currencies": "usd"},
         )
     response.raise_for_status()
-    price = response.json()["litecoin"]["usd"]
+    price = response.json()[asset_id]["usd"]
     return Decimal(str(price))
+
+
+def unique_crypto_suffix(user_id: int, asset: str) -> Decimal:
+    digest = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()
+    suffix_int = int(digest[:6], 16) % 9000 + 1000
+    
+    if asset.upper() == "TRX":
+        return Decimal(suffix_int) * Decimal("0.000001")
+    elif asset.upper() == "TON":
+        return Decimal(suffix_int) * Decimal("0.000000001")
+    else:  # LTC
+        return Decimal(suffix_int) * Decimal("0.00000001")
 
 
 def build_invoice_quote(
     plan: Plan,
-    ltc_usd_price: Decimal,
+    crypto_usd_price: Decimal,
     user_id: int,
     expiry_minutes: int,
+    asset: str = "LTC",
     usd_override: Decimal | None = None,
 ) -> InvoiceQuote:
     usd_amount = Decimal(str(usd_override)) if usd_override is not None else Decimal(str(plan.monthly_usd))
-    base_ltc = usd_amount / ltc_usd_price
-    unique_suffix = unique_ltc_suffix(user_id)
-    ltc_amount = (base_ltc + unique_suffix).quantize(LTC_DECIMALS, rounding=ROUND_DOWN)
+    base_crypto = usd_amount / crypto_usd_price
+    unique_suffix = unique_crypto_suffix(user_id, asset)
+    
+    decimals = DECIMALS.get(asset.upper(), Decimal("0.00000001"))
+    crypto_amount = (base_crypto + unique_suffix).quantize(decimals, rounding=ROUND_DOWN)
+    
     return InvoiceQuote(
         usd_amount=usd_amount,
-        ltc_amount=ltc_amount,
+        crypto_amount=crypto_amount,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=expiry_minutes),
     )
 
 
-def unique_ltc_suffix(user_id: int) -> Decimal:
-    digest = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()
-    suffix_int = int(digest[:6], 16) % 9000 + 1000
-    return Decimal(suffix_int) * Decimal("0.00000001")
-
-
+# ─── Litecoin Checker ───
 async def fetch_ltc_address_transactions(address: str) -> list[dict[str, Any]]:
     if not address:
         return []
@@ -63,14 +84,14 @@ async def fetch_ltc_address_transactions(address: str) -> list[dict[str, Any]]:
     return response.json().get("txs", [])
 
 
-def find_matching_payment(
+def find_matching_ltc_payment(
     txs: list[dict[str, Any]],
     wallet_address: str,
     expected_ltc: Decimal | str,
     confirmations_required: int,
 ) -> dict[str, Any] | None:
     expected_ltc = Decimal(str(expected_ltc))
-    expected_sats = int((expected_ltc / LTC_DECIMALS).to_integral_value())
+    expected_sats = int((expected_ltc / DECIMALS["LTC"]).to_integral_value())
     for tx in txs:
         confirmations = int(tx.get("confirmations") or 0)
         if confirmations < confirmations_required:
@@ -83,6 +104,82 @@ def find_matching_payment(
                 return {
                     "tx_hash": tx.get("hash"),
                     "confirmations": confirmations,
-                    "amount_ltc": str(expected_ltc),
+                    "amount_crypto": str(expected_ltc),
                 }
+    return None
+
+
+# ─── Toncoin Checker ───
+async def fetch_ton_address_transactions(address: str) -> list[dict[str, Any]]:
+    if not address:
+        return []
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.get(
+            "https://toncenter.com/api/v2/getTransactions",
+            params={"address": address, "limit": "20"}
+        )
+    if response.status_code != 200:
+        return []
+    return response.json().get("result", [])
+
+
+def find_matching_ton_payment(
+    txs: list[dict[str, Any]],
+    wallet_address: str,
+    expected_ton: Decimal | str,
+) -> dict[str, Any] | None:
+    expected_ton = Decimal(str(expected_ton))
+    expected_nanoton = int((expected_ton * Decimal("1000000000")).to_integral_value())
+    for tx in txs:
+        in_msg = tx.get("in_msg")
+        if not in_msg:
+            continue
+        dest = in_msg.get("destination")
+        if not dest or dest.strip().lower() != wallet_address.strip().lower():
+            continue
+        value = int(in_msg.get("value") or 0)
+        if value == expected_nanoton:
+            return {
+                "tx_hash": tx.get("transaction_id", {}).get("hash"),
+                "confirmations": 1,
+                "amount_crypto": str(expected_ton),
+            }
+    return None
+
+
+# ─── Tron Checker ───
+async def fetch_trx_address_transactions(address: str) -> list[dict[str, Any]]:
+    if not address:
+        return []
+    async with httpx.AsyncClient(timeout=30) as client:
+        response = await client.get(
+            "https://apilist.tronscanapi.com/api/transaction",
+            params={"address": address, "limit": "20"}
+        )
+    if response.status_code != 200:
+        return []
+    return response.json().get("data", [])
+
+
+def find_matching_trx_payment(
+    txs: list[dict[str, Any]],
+    wallet_address: str,
+    expected_trx: Decimal | str,
+) -> dict[str, Any] | None:
+    expected_trx = Decimal(str(expected_trx))
+    expected_sun = int((expected_trx * Decimal("1000000")).to_integral_value())
+    for tx in txs:
+        confirmed = tx.get("confirmed")
+        if not confirmed:
+            continue
+        to_addr = tx.get("toAddress")
+        if not to_addr or to_addr.strip() != wallet_address.strip():
+            continue
+        amount = int(tx.get("amount") or 0)
+        if amount == expected_sun:
+            return {
+                "tx_hash": tx.get("hash"),
+                "confirmations": 1,
+                "amount_crypto": str(expected_trx),
+            }
     return None
