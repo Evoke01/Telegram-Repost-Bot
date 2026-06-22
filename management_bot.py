@@ -678,6 +678,7 @@ class ManagementBot:
                 InlineKeyboardButton("⚙️ Settings", callback_data="settings"),
             ],
             [
+                InlineKeyboardButton("🎫 Promo Code", callback_data="claim_promo"),
                 InlineKeyboardButton("❓ Help", callback_data="help"),
             ]
         ]
