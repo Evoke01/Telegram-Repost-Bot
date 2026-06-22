@@ -110,9 +110,25 @@ class ManagementBot:
             await self.admin.handle_callback(update, context)
             return
 
-        await query.answer()
         user_id = update.effective_user.id
-        data = query.data
+        data = query.data or ""
+
+        # Check subscription purchase restrictions
+        if data.startswith("buy_") or data.startswith("pay_"):
+            parts = data.split("_")
+            plan_code = parts[1]
+            cache = await self._get_cached_data(user_id, context)
+            has_sub = self._has_active_sub(cache)
+            current_plan = cache["sub_data"].get("plan_code") if has_sub else None
+
+            if current_plan == "pro":
+                await query.answer(text="❌ You already have an active Pro subscription.", show_alert=True)
+                return
+            elif current_plan == "basic" and plan_code == "basic":
+                await query.answer(text="❌ You already have an active Basic subscription.", show_alert=True)
+                return
+
+        await query.answer()
 
         # Clear input state on navigation
         context.user_data["state"] = None
@@ -631,10 +647,24 @@ class ManagementBot:
             f"{E['separator']}"
         )
 
+        basic_btn_text = f"{E['diamond']} Basic — $9"
+        pro_btn_text = f"{E['star']} Pro — $19"
+        basic_callback = "buy_basic"
+        pro_callback = "buy_pro"
+
+        if current_plan == "pro":
+            basic_btn_text = "🔒 Basic (Downgrade Locked)"
+            pro_btn_text = "✅ Pro (Active)"
+            basic_callback = "noop"
+            pro_callback = "noop"
+        elif current_plan == "basic":
+            basic_btn_text = "✅ Basic (Active)"
+            basic_callback = "noop"
+
         keyboard = [
             [
-                InlineKeyboardButton(f"{E['diamond']} Basic — $9", callback_data="buy_basic"),
-                InlineKeyboardButton(f"{E['star']} Pro — $19", callback_data="buy_pro"),
+                InlineKeyboardButton(basic_btn_text, callback_data=basic_callback),
+                InlineKeyboardButton(pro_btn_text, callback_data=pro_callback),
             ],
             [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
