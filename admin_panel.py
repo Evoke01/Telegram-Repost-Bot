@@ -228,6 +228,34 @@ class AdminPanel:
                 caption, kb = await self._render_admin_dashboard()
                 await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
 
+            elif data == "adm_promo_home":
+                caption, kb = await self._render_promo_home()
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data == "adm_promo_create":
+                context.user_data["state"] = "ADMIN_CREATE_PROMO"
+                caption = (
+                    "➕ *Create Promo Code*\n\n"
+                    "Send the promo details in this exact format:\n\n"
+                    "`CODE PLAN_CODE DAYS MAX_USES`\n\n"
+                    "· `CODE`: Alphanumeric code (e.g. `SUMMER50`)\n"
+                    "· `PLAN_CODE`: `basic` or `pro`\n"
+                    "· `DAYS`: Number of days to grant (e.g. `30`)\n"
+                    "· `MAX_USES`: Max claims allowed (e.g. `5`)\n\n"
+                    "Example:\n`TESTPRO pro 7 5`"
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{A['back']} Cancel", callback_data="adm_promo_home")]
+                ])
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_promo_del_"):
+                promo_id = data.removeprefix("adm_promo_del_")
+                await self.db.delete("promo_codes", {"id": promo_id})
+                caption, kb = await self._render_promo_home()
+                caption = f"✅ *Promo code deleted successfully!*\n\n{caption}"
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
         except Exception:
             logger.exception("Admin panel callback error")
             try:
@@ -311,6 +339,51 @@ class AdminPanel:
             await update.message.reply_text(text=caption, reply_markup=kb, parse_mode="Markdown")
             return True
 
+        elif state == "ADMIN_CREATE_PROMO":
+            parts = text.split()
+            if len(parts) != 4:
+                await update.message.reply_text(f"{A['cross']} Invalid format. Send: `CODE PLAN_CODE DAYS MAX_USES`")
+                return True
+                
+            code = parts[0].upper()
+            plan_code = parts[1].lower()
+            
+            if plan_code not in ("basic", "pro"):
+                await update.message.reply_text(f"{A['cross']} Plan code must be `basic` or `pro`.")
+                return True
+                
+            try:
+                days = int(parts[2])
+                max_uses = int(parts[3])
+                if days <= 0 or max_uses <= 0:
+                    raise ValueError()
+            except ValueError:
+                await update.message.reply_text(f"{A['cross']} Days and Max Uses must be positive integers.")
+                return True
+                
+            try:
+                existing = await self.db.select("promo_codes", {"code": code}, limit=1)
+                if existing:
+                    await update.message.reply_text(f"{A['cross']} Promo code `{code}` already exists.")
+                    return True
+                    
+                await self.db.insert("promo_codes", {
+                    "code": code,
+                    "plan_code": plan_code,
+                    "days_grant": days,
+                    "max_uses": max_uses,
+                    "uses_count": 0,
+                })
+                
+                context.user_data["state"] = None
+                caption, kb = await self._render_promo_home()
+                caption = f"✅ *Promo code `{code}` created successfully!*\n\n{caption}"
+                await update.message.reply_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+            except Exception as exc:
+                logger.exception("Failed to create promo code")
+                await update.message.reply_text(f"{A['cross']} Database error: {exc}")
+            return True
+
         return False
 
     # ─── Screen renderers ──────────────────────────────────────
@@ -344,6 +417,7 @@ class AdminPanel:
             ],
             [
                 InlineKeyboardButton(f"{A['broadcast']} Broadcast", callback_data="adm_broadcast"),
+                InlineKeyboardButton("🎫 Promo Codes", callback_data="adm_promo_home"),
             ],
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -671,6 +745,49 @@ class AdminPanel:
             except Exception:
                 failed += 1
         return sent, failed
+
+    async def _render_promo_home(self) -> tuple[str, InlineKeyboardMarkup]:
+        promos = await self.db.select("promo_codes")
+        promos.sort(key=lambda p: p.get("created_at", ""), reverse=True)
+        
+        lines = [
+            f"🎫 *Promo Codes*\n"
+            f"{A['separator']}\n"
+        ]
+        for p in promos:
+            code = p.get("code")
+            plan = p.get("plan_code", "").upper()
+            days = p.get("days_grant")
+            uses = p.get("uses_count", 0)
+            max_uses = p.get("max_uses", 0)
+            
+            exp_str = ""
+            if p.get("expires_at"):
+                exp_dt = datetime.fromisoformat(p["expires_at"].replace("Z", "+00:00"))
+                if exp_dt < datetime.now(timezone.utc):
+                    exp_str = " (Expired)"
+                else:
+                    exp_str = f" (Expires: {_short_dt(p['expires_at'])})"
+            
+            lines.append(f"· `{code}` ({plan}, {days}d) — Uses: {uses}/{max_uses}{exp_str}")
+            
+        if not promos:
+            lines.append("No active promo codes found.")
+            
+        caption = "\n".join(lines) + f"\n\n{A['separator']}"
+        
+        buttons: list[list[InlineKeyboardButton]] = []
+        for p in promos[:8]:
+            buttons.append([
+                InlineKeyboardButton(f"❌ Delete `{p['code']}`", callback_data=f"adm_promo_del_{p['id']}")
+            ])
+            
+        buttons.append([
+            InlineKeyboardButton("➕ Create Promo", callback_data="adm_promo_create"),
+        ])
+        buttons.append([InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")])
+        
+        return caption, InlineKeyboardMarkup(buttons)
 
 
 # ─── Helpers ───────────────────────────────────────────────

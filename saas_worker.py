@@ -217,17 +217,26 @@ async def run_due_category_posts(
         if item is None:
             continue
         text = await build_post_text(rewriter, item, config.get("branding_text") or settings.default_branding_text)
-        await poster.post(config["target_channel"], text, item.image_url)
-        await db.insert(
-            "posted_items",
-            {
-                "telegram_user_id": config["telegram_user_id"],
-                "category": item.category,
-                "fingerprint": item.fingerprint,
-                "source_url": item.url,
-                "posted_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+        channels = [c.strip() for c in config["target_channel"].split(",") if c.strip()]
+        posted_any = False
+        for channel in channels:
+            try:
+                await poster.post(channel, text, item.image_url)
+                posted_any = True
+            except Exception:
+                logger.exception(f"Failed to post to channel {channel}")
+
+        if posted_any:
+            await db.insert(
+                "posted_items",
+                {
+                    "telegram_user_id": config["telegram_user_id"],
+                    "category": item.category,
+                    "fingerprint": item.fingerprint,
+                    "source_url": item.url,
+                    "posted_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
         await db.update(
             "automation_configs",
             {"id": config["id"]},

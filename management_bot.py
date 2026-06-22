@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 import asyncio
 from typing import Any
@@ -154,8 +154,15 @@ class ManagementBot:
                 ]
                 await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
-            elif data == "remove_channel":
-                await self._upsert_config(user_id, {"target_channel": None})
+            elif data.startswith("remove_chan_"):
+                target_chan = data.removeprefix("remove_chan_")
+                cache = await self._get_cached_data(user_id, context)
+                target_channels = cache["config_data"].get("target_channel") or ""
+                channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+                if target_chan in channels:
+                    channels.remove(target_chan)
+                new_val = ",".join(channels) if channels else None
+                await self._upsert_config(user_id, {"target_channel": new_val})
                 context.user_data["cache"] = None
                 caption, reply_markup = await self._render_channels(user_id, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
@@ -174,6 +181,17 @@ class ManagementBot:
             elif data == "wallet":
                 caption, reply_markup = await self._render_wallet(user_id, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data == "claim_promo":
+                context.user_data["state"] = "WAITING_PROMO_INPUT"
+                caption = (
+                    "🎫 *Redeem Promo Code*\n\n"
+                    "Please enter your promo code to activate or extend your subscription:"
+                )
+                keyboard = [
+                    [InlineKeyboardButton(f"{E['back']} Wallet", callback_data="wallet")]
+                ]
+                await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
             elif data == "plans":
                 caption, reply_markup = await self._render_plans(user_id, context)
@@ -290,6 +308,24 @@ class ManagementBot:
             pass
 
         if state == "WAITING_CHANNEL_INPUT":
+            cache = await self._get_cached_data(user_id, context)
+            config_data = cache["config_data"]
+            has_sub = self._has_active_sub(cache)
+            plan_code = cache["sub_data"].get("plan_code", "basic") if has_sub else "basic"
+            plan = get_plan(plan_code)
+            max_ch = plan.max_channels if has_sub else 1
+
+            target_channels = config_data.get("target_channel") or ""
+            channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+
+            if len(channels) >= max_ch:
+                await self._send_input_error(
+                    update, context,
+                    f"{E['cross']} Maximum channel limit reached ({max_ch}/{max_ch}) for your plan.",
+                    "channels"
+                )
+                return
+
             if not text.startswith("@") and not text.startswith("-100"):
                 if text.replace("_", "").isalnum():
                     text = f"@{text}"
@@ -300,6 +336,14 @@ class ManagementBot:
                         "channels"
                     )
                     return
+
+            if text in channels:
+                await self._send_input_error(
+                    update, context,
+                    f"{E['cross']} Channel `{text}` is already connected.",
+                    "channels"
+                )
+                return
 
             try:
                 chat = await context.bot.get_chat(text)
@@ -335,7 +379,9 @@ class ManagementBot:
                 )
                 return
 
-            await self._upsert_config(user_id, {"target_channel": text})
+            channels.append(text)
+            new_val = ",".join(channels)
+            await self._upsert_config(user_id, {"target_channel": new_val})
             context.user_data["cache"] = None
 
             if menu_msg_id:
@@ -353,6 +399,115 @@ class ManagementBot:
                 except Exception:
                     pass
             await update.message.reply_text(f"Connected channel {text} successfully!")
+
+        elif state == "WAITING_PROMO_INPUT":
+            code = text.upper()
+            rows = await self.db.select("promo_codes", {"code": code}, limit=1)
+            if not rows:
+                await self._send_input_error(
+                    update, context,
+                    f"{E['cross']} Invalid promo code. Check spelling and try again.",
+                    "wallet"
+                )
+                return
+            promo = rows[0]
+
+            if promo.get("expires_at"):
+                exp = datetime.fromisoformat(promo["expires_at"].replace("Z", "+00:00"))
+                if exp < datetime.now(timezone.utc):
+                    await self._send_input_error(
+                        update, context,
+                        f"{E['cross']} This promo code has expired.",
+                        "wallet"
+                    )
+                    return
+
+            if promo["uses_count"] >= promo["max_uses"]:
+                await self._send_input_error(
+                    update, context,
+                    f"{E['cross']} This promo code has reached its usage limit.",
+                    "wallet"
+                )
+                return
+
+            claims = await self.db.select("promo_claims", {
+                "promo_code_id": promo["id"],
+                "telegram_user_id": user_id
+            }, limit=1)
+            if claims:
+                await self._send_input_error(
+                    update, context,
+                    f"{E['cross']} You have already claimed this promo code.",
+                    "wallet"
+                )
+                return
+
+            await self.db.update("promo_codes", {"id": promo["id"]}, {
+                "uses_count": promo["uses_count"] + 1
+            })
+            await self.db.insert("promo_claims", {
+                "promo_code_id": promo["id"],
+                "telegram_user_id": user_id
+            })
+
+            plan_code = promo["plan_code"]
+            days = promo["days_grant"]
+            now = datetime.now(timezone.utc)
+            
+            from saas_worker import _parse_dt, _not_expired
+            existing = await self.db.select(
+                "subscriptions",
+                {"telegram_user_id": user_id, "status": "active"},
+                order="expires_at.desc",
+                limit=1,
+            )
+
+            if existing and _not_expired(existing[0]["expires_at"]):
+                current_expiry = _parse_dt(existing[0]["expires_at"])
+                new_expiry = current_expiry + timedelta(days=days)
+                await self.db.update(
+                    "subscriptions",
+                    {"id": existing[0]["id"]},
+                    {
+                        "plan_code": plan_code,
+                        "expires_at": new_expiry.isoformat(),
+                    },
+                )
+            else:
+                new_expiry = now + timedelta(days=days)
+                await self.db.insert(
+                    "subscriptions",
+                    {
+                        "telegram_user_id": user_id,
+                        "plan_code": plan_code,
+                        "status": "active",
+                        "starts_at": now.isoformat(),
+                        "expires_at": new_expiry.isoformat(),
+                    },
+                )
+
+            context.user_data["cache"] = None
+
+            if menu_msg_id:
+                caption, reply_markup = await self._render_wallet(user_id, context)
+                caption = (
+                    f"🎉 *Success!*\n\n"
+                    f"Promo code `{code}` redeemed successfully.\n"
+                    f"Granted *{days} days* of *{plan_code.upper()}* plan!\n\n"
+                    f"{caption}"
+                )
+                try:
+                    await context.bot.edit_message_caption(
+                        chat_id=update.effective_chat.id,
+                        message_id=menu_msg_id,
+                        caption=caption,
+                        reply_markup=reply_markup,
+                        parse_mode="Markdown"
+                    )
+                    return
+                except Exception:
+                    pass
+            await update.message.reply_text(f"Redeemed promo code! Granted {days} days of {plan_code.upper()} plan.")
 
         elif state == "WAITING_BRANDING_INPUT":
             branding_val = "" if text.lower() in ("none", "empty") else text
@@ -487,11 +642,14 @@ class ManagementBot:
         if has_sub:
             plan = get_plan(sub_data.get("plan_code", "basic"))
             plan_str = f"{plan.name} (Active)"
+            max_ch = plan.max_channels
         else:
             plan_str = "Free (Inactive)"
+            max_ch = 1
 
-        target_channel = config_data.get("target_channel")
-        ch_str = f"1 connected ({target_channel})" if target_channel else "0 connected"
+        target_channels = config_data.get("target_channel") or ""
+        channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+        ch_str = f"{len(channels)}/{max_ch} connected"
 
         category = config_data.get("category")
         cat_str = category.capitalize() if category else "None"
@@ -529,14 +687,22 @@ class ManagementBot:
         cache = await self._get_cached_data(user_id, context)
         config_data = cache["config_data"]
         has_sub = self._has_active_sub(cache)
-        target_channel = config_data.get("target_channel")
+        
+        # Get active plan limits
+        plan_code = cache["sub_data"].get("plan_code", "basic") if has_sub else "basic"
+        plan = get_plan(plan_code)
+        max_ch = plan.max_channels if has_sub else 1
 
-        if target_channel:
-            status = f"{E['active']} Connected"
-            ch_display = f"`{target_channel}`"
-        else:
-            status = f"{E['inactive']} Not connected"
-            ch_display = "—"
+        target_channels = config_data.get("target_channel") or ""
+        channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+
+        ch_lines = []
+        for i, ch in enumerate(channels, 1):
+            ch_lines.append(f"{i}. `{ch}`")
+        if not ch_lines:
+            ch_lines.append("No channels connected.")
+
+        status = f"{E['active']} Active" if channels else f"{E['inactive']} Not connected"
 
         sub_note = ""
         if not has_sub:
@@ -546,20 +712,26 @@ class ManagementBot:
             )
 
         caption = (
-            f"{E['channel']} *Channels*\n"
+            f"{E['channel']} *Channels ({len(channels)}/{max_ch})*\n"
             f"{E['separator']}\n\n"
-            f"Status: {status}\n"
-            f"Channel: {ch_display}\n"
+            f"Status: {status}\n\n"
+            f"*Connected Channels*:\n" + "\n".join(ch_lines) + "\n"
             f"{sub_note}\n"
-            f"{E['arrow']} Add bot as admin → tap Add Channel → send @username\n\n"
+            f"{E['arrow']} Add bot as admin to channel ➔ tap Add Channel ➔ send @username\n\n"
             f"{E['separator']}"
         )
 
         buttons = []
-        if target_channel:
-            buttons.append([InlineKeyboardButton(f"{E['remove']} Disconnect", callback_data="remove_channel")])
-        else:
+        # Disconnect buttons for each channel
+        for ch in channels:
+            buttons.append([InlineKeyboardButton(f"{E['remove']} Disconnect {ch}", callback_data=f"remove_chan_{ch}")])
+
+        # Add Channel button if under limit
+        if len(channels) < max_ch:
             buttons.append([InlineKeyboardButton(f"{E['add']} Add Channel", callback_data="add_channel")])
+        else:
+            buttons.append([InlineKeyboardButton(f"⚠️ Limit Reached ({max_ch}/{max_ch})", callback_data="noop")])
+
         buttons.append([InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")])
 
         return caption, InlineKeyboardMarkup(buttons)
@@ -621,6 +793,7 @@ class ManagementBot:
 
         keyboard = [
             [InlineKeyboardButton(f"{E['crown']} Subscribe", callback_data="plans")],
+            [InlineKeyboardButton("🎫 Claim Promo Code", callback_data="claim_promo")],
             [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
