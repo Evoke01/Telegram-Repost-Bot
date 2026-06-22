@@ -4,7 +4,7 @@ Provides platform-owner controls: user management, subscription/invoice
 browsing, revenue analytics, and broadcast — all inside Telegram.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -142,6 +142,39 @@ class AdminPanel:
                 tg_id = int(data.removeprefix("adm_toggle_"))
                 await self._toggle_user_automation(tg_id)
                 caption, kb = await self._render_user_detail(tg_id)
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_setsub_"):
+                tg_id = int(data.removeprefix("adm_setsub_"))
+                caption = (
+                    f"👑 *Manage Subscription*\n\n"
+                    f"User ID: `{tg_id}`\n\n"
+                    f"Choose an option to grant or modify their subscription:"
+                )
+                kb = InlineKeyboardMarkup([
+                    [
+                        InlineKeyboardButton("💎 Give Basic Plan (+30 days)", callback_data=f"adm_givesub_{tg_id}_basic"),
+                    ],
+                    [
+                        InlineKeyboardButton("⭐ Give Pro Plan (+30 days)", callback_data=f"adm_givesub_{tg_id}_pro"),
+                    ],
+                    [
+                        InlineKeyboardButton("❌ Remove Active Plan", callback_data=f"adm_givesub_{tg_id}_none"),
+                    ],
+                    [
+                        InlineKeyboardButton(f"{A['back']} Back to User", callback_data=f"adm_user_{tg_id}"),
+                    ]
+                ])
+                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+
+            elif data.startswith("adm_givesub_"):
+                parts = data.removeprefix("adm_givesub_").split("_")
+                tg_id = int(parts[0])
+                plan_code = parts[1]
+                await self._grant_subscription(tg_id, plan_code)
+                caption, kb = await self._render_user_detail(tg_id)
+                action_str = f"Plan updated to {plan_code.upper()}" if plan_code != "none" else "Plan removed"
+                caption = f"✅ *{action_str} successfully!*\n\n{caption}"
                 await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
 
             elif data == "adm_subs_active":
@@ -425,6 +458,7 @@ class AdminPanel:
                 InlineKeyboardButton(f"{A['balance']} Deduct", callback_data=f"adm_deductcr_{tg_id}"),
             ],
             [
+                InlineKeyboardButton(f"{A['crown']} Manage Plan", callback_data=f"adm_setsub_{tg_id}"),
                 InlineKeyboardButton(
                     f"{A['pause']} Pause" if enabled else f"{A['play']} Resume",
                     callback_data=f"adm_toggle_{tg_id}",
@@ -585,6 +619,43 @@ class AdminPanel:
             {"id": configs[0]["id"]},
             {"enabled": not current},
         )
+
+    async def _grant_subscription(self, tg_id: int, plan_code: str) -> None:
+        now = datetime.now(timezone.utc)
+        existing = await self.db.select(
+            "subscriptions",
+            {"telegram_user_id": tg_id, "status": "active"},
+            order="expires_at.desc",
+            limit=1
+        )
+        
+        if plan_code == "none":
+            if existing:
+                await self.db.update("subscriptions", {"id": existing[0]["id"]}, {"status": "expired"})
+            return
+
+        if existing and _not_expired(existing[0]["expires_at"]):
+            current_expiry = datetime.fromisoformat(existing[0]["expires_at"].replace("Z", "+00:00"))
+            new_expiry = current_expiry + timedelta(days=30)
+            await self.db.update(
+                "subscriptions",
+                {"id": existing[0]["id"]},
+                {
+                    "plan_code": plan_code,
+                    "expires_at": new_expiry.isoformat(),
+                }
+            )
+        else:
+            await self.db.insert(
+                "subscriptions",
+                {
+                    "telegram_user_id": tg_id,
+                    "plan_code": plan_code,
+                    "status": "active",
+                    "starts_at": now.isoformat(),
+                    "expires_at": (now + timedelta(days=30)).isoformat(),
+                }
+            )
 
     async def _broadcast_message(self, context: ContextTypes.DEFAULT_TYPE, text: str) -> tuple[int, int]:
         users = await self.db.select("users")
