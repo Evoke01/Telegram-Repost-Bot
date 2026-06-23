@@ -180,6 +180,17 @@ class AdminPanel:
                 tg_id = int(parts[0])
                 plan_code = parts[1]
                 await self._grant_subscription(tg_id, plan_code)
+                
+                # Notify the recipient user
+                try:
+                    if plan_code == "none":
+                        msg = "⚠️ *Your active subscription has been deactivated by the administrator.*"
+                    else:
+                        msg = f"🎉 *Your subscription has been updated by the administrator!*\n\n🎁 You have been granted the *{plan_code.upper()}* plan (30 days)."
+                    await context.bot.send_message(chat_id=tg_id, text=msg, parse_mode="Markdown")
+                except Exception as notify_err:
+                    logger.warning("Failed to notify user %s of subscription change: %s", tg_id, notify_err)
+                
                 caption, kb = await self._render_user_detail(tg_id)
                 action_str = f"Plan updated to {plan_code.upper()}" if plan_code != "none" else "Plan removed"
                 caption = f"✅ *{action_str} successfully!*\n\n{caption}"

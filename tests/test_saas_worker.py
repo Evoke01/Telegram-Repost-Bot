@@ -83,3 +83,11 @@ async def test_activate_subscription_extends_existing_active_subscription() -> N
     assert not any(table == "subscriptions" for table, _ in db.inserts)
     assert db.updates[0][0] == "subscriptions"
     assert db.updates[0][1] == {"id": "sub-1"}
+
+
+def test_format_expiry() -> None:
+    from management_bot import _format_expiry
+    assert _format_expiry("") == ""
+    assert _format_expiry("invalid") == ""
+    assert _format_expiry("2026-06-23T15:00:00Z") == "23 Jun 2026"
+    assert _format_expiry("2026-12-05T08:30:00+00:00") == "05 Dec 2026"

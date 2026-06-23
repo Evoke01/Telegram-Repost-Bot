@@ -52,6 +52,16 @@ E = {
 }
 
 
+def _format_expiry(value: str) -> str:
+    if not value:
+        return ""
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.strftime("%d %b %Y")
+    except Exception:
+        return ""
+
+
 class ManagementBot:
     def __init__(self, settings: SaasSettings, db: SupabaseRestClient) -> None:
         self.settings = settings
@@ -98,6 +108,7 @@ class ManagementBot:
                 parse_mode="Markdown"
             )
             context.user_data["menu_message_id"] = sent_msg.message_id
+
 
     # ─── Callback router ──────────────────────────────────────
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -491,9 +502,9 @@ class ManagementBot:
             if menu_msg_id:
                 caption, reply_markup = await self._render_wallet(user_id, context)
                 caption = (
-                    f"🎉 *Success!*\n\n"
-                    f"Promo code `{code}` redeemed successfully.\n"
-                    f"Granted *{days} days* of *{plan_code.upper()}* plan!\n\n"
+                    f"🎉 *Promo Code Redeemed!*\n"
+                    f"Code `{code}` has been successfully applied.\n"
+                    f"🎁 *Reward:* {days} days of *{plan_code.upper()}* plan!\n\n"
                     f"{caption}"
                 )
                 try:
@@ -641,7 +652,13 @@ class ManagementBot:
 
         if has_sub:
             plan = get_plan(sub_data.get("plan_code", "basic"))
-            plan_str = f"{plan.name} (Active)"
+            expiry_str = ""
+            expires_at = sub_data.get("expires_at")
+            if expires_at:
+                formatted_expiry = _format_expiry(expires_at)
+                if formatted_expiry:
+                    expiry_str = f" (Expires: {formatted_expiry})"
+            plan_str = f"{plan.name}{expiry_str}"
             max_ch = plan.max_channels
         else:
             plan_str = "Free (Inactive)"
