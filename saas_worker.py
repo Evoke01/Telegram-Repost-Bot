@@ -213,35 +213,71 @@ async def run_due_category_posts(
             continue
         feeds = settings.category_feeds.get(config["category"], [])
         items = await fetch_category_items(config["category"], feeds, limit=10)
-        item = await first_unposted_item(db, config["telegram_user_id"], items)
-        if item is None:
-            continue
-        text = await build_post_text(rewriter, item, config.get("branding_text") or settings.default_branding_text)
-        channels = [c.strip() for c in config["target_channel"].split(",") if c.strip()]
-        posted_any = False
-        for channel in channels:
-            try:
-                await poster.post(channel, text, item.image_url)
-                posted_any = True
-            except Exception:
-                logger.exception(f"Failed to post to channel {channel}")
-
-        if posted_any:
-            await db.insert(
+        
+        posted_item = None
+        for item in items:
+            existing = await db.select(
                 "posted_items",
                 {
                     "telegram_user_id": config["telegram_user_id"],
-                    "category": item.category,
                     "fingerprint": item.fingerprint,
-                    "source_url": item.url,
-                    "posted_at": datetime.now(timezone.utc).isoformat(),
                 },
+                limit=1,
             )
-        await db.update(
-            "automation_configs",
-            {"id": config["id"]},
-            {"last_posted_at": datetime.now(timezone.utc).isoformat()},
-        )
+            if existing:
+                continue
+                
+            base_text = f"{item.title}\n\n{item.summary}\n\nSource: {item.url}".strip()
+            rewritten = await rewriter.rewrite_text(base_text, category=item.category)
+            
+            if rewritten is None:
+                # Mark skipped item as processed so we don't try it again
+                await db.insert(
+                    "posted_items",
+                    {
+                        "telegram_user_id": config["telegram_user_id"],
+                        "category": item.category,
+                        "fingerprint": item.fingerprint,
+                        "source_url": item.url,
+                        "posted_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+                continue
+                
+            text = enforce_just_in_prefix(rewritten)
+            branding = config.get("branding_text") or settings.default_branding_text
+            if branding and branding.lower() not in text.lower():
+                text = f"{text}\n\n{branding}"
+                
+            channels = [c.strip() for c in config["target_channel"].split(",") if c.strip()]
+            posted_any_channel = False
+            for channel in channels:
+                try:
+                    await poster.post(channel, text, item.image_url)
+                    posted_any_channel = True
+                except Exception:
+                    logger.exception(f"Failed to post to channel {channel}")
+                    
+            if posted_any_channel:
+                posted_item = item
+                await db.insert(
+                    "posted_items",
+                    {
+                        "telegram_user_id": config["telegram_user_id"],
+                        "category": item.category,
+                        "fingerprint": item.fingerprint,
+                        "source_url": item.url,
+                        "posted_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+                break
+                
+        if posted_item:
+            await db.update(
+                "automation_configs",
+                {"id": config["id"]},
+                {"last_posted_at": datetime.now(timezone.utc).isoformat()},
+            )
 
 
 async def first_unposted_item(
@@ -265,7 +301,7 @@ async def first_unposted_item(
 
 async def build_post_text(rewriter: GroqRewriter, item: ContentItem, branding_text: str) -> str:
     base = f"{item.title}\n\n{item.summary}\n\nSource: {item.url}".strip()
-    rewritten = await rewriter.rewrite_text(base)
+    rewritten = await rewriter.rewrite_text(base, category=item.category)
     body = enforce_just_in_prefix(rewritten or base)
     if branding_text and branding_text.lower() not in body.lower():
         body = f"{body}\n\n{branding_text}"

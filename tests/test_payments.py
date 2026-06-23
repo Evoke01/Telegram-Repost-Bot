@@ -1,13 +1,13 @@
 from decimal import Decimal
 
-from payments import build_invoice_quote, find_matching_payment, unique_ltc_suffix
+from payments import build_invoice_quote, find_matching_ltc_payment, unique_crypto_suffix
 from plans import get_plan
 
 
 def test_unique_ltc_suffix_is_stable_and_small() -> None:
-    suffix = unique_ltc_suffix(12345)
+    suffix = unique_crypto_suffix(12345, "LTC")
 
-    assert suffix == unique_ltc_suffix(12345)
+    assert suffix == unique_crypto_suffix(12345, "LTC")
     assert Decimal("0.00001000") <= suffix <= Decimal("0.00009999")
 
 
@@ -20,7 +20,7 @@ def test_build_invoice_quote_adds_unique_amount() -> None:
     )
 
     assert quote.usd_amount == Decimal("9.0")
-    assert quote.ltc_amount > Decimal("0.09")
+    assert quote.crypto_amount > Decimal("0.09")
 
 
 def test_build_invoice_quote_supports_credit_adjusted_usd() -> None:
@@ -33,7 +33,7 @@ def test_build_invoice_quote_supports_credit_adjusted_usd() -> None:
     )
 
     assert quote.usd_amount == Decimal("4.50")
-    assert Decimal("0.045") < quote.ltc_amount < Decimal("0.046")
+    assert Decimal("0.045") < quote.crypto_amount < Decimal("0.046")
 
 
 def test_find_matching_payment_requires_confirmations_and_exact_amount() -> None:
@@ -45,9 +45,10 @@ def test_find_matching_payment_requires_confirmations_and_exact_amount() -> None
         }
     ]
 
-    assert find_matching_payment(txs, "ltc-wallet", Decimal("0.12345678"), 2) == {
+    assert find_matching_ltc_payment(txs, "ltc-wallet", Decimal("0.12345678"), 2) == {
         "tx_hash": "abc",
         "confirmations": 2,
-        "amount_ltc": "0.12345678",
+        "amount_crypto": "0.12345678",
     }
-    assert find_matching_payment(txs, "ltc-wallet", Decimal("0.12345678"), 3) is None
+    assert find_matching_ltc_payment(txs, "ltc-wallet", Decimal("0.12345678"), 3) is None
+

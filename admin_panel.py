@@ -49,6 +49,14 @@ A = {
 PAGE_SIZE = 8
 
 
+def escape_markdown(text: str) -> str:
+    if not text:
+        return ""
+    for char in ('_', '*', '`', '['):
+        text = text.replace(char, f"\\{char}")
+    return text
+
+
 class AdminPanel:
     """Handles all ``adm_*`` callbacks and ``ADMIN_*`` input states."""
 
@@ -440,7 +448,7 @@ class AdminPanel:
             tg_id = u.get("telegram_user_id")
             uname = u.get("username") or "—"
             credit = u.get("credit_usd", "0.00")
-            lines.append(f"{A['arrow']} `{tg_id}` @{uname} — ${credit}")
+            lines.append(f"{A['arrow']} `{tg_id}` @{escape_markdown(uname)} — ${credit}")
 
         if not page_users:
             lines.append("No users found.")
@@ -514,7 +522,7 @@ class AdminPanel:
             f"{A['users']} *User Detail*\n"
             f"{A['separator']}\n\n"
             f"{A['arrow']}  ID: `{tg_id}`\n"
-            f"{A['arrow']}  Username: @{username}\n"
+            f"{A['arrow']}  Username: @{escape_markdown(username)}\n"
             f"{A['arrow']}  Credit: *${credit}*\n"
             f"{A['arrow']}  Referrer: `{referrer}`\n"
             f"{A['arrow']}  Joined: {created}\n\n"

@@ -44,6 +44,37 @@ JUST IN: Ethereum's upcoming upgrade, set for next month, is expected to cut gas
 UNICODE_ESCAPE_RE = re.compile(r"\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}")
 
 
+def get_system_prompt(category: str | None = None) -> str:
+    category = (category or "").lower().strip()
+    
+    category_definitions = {
+        "crypto": "cryptocurrency, blockchain, Web3, or digital assets (e.g., Bitcoin, Ethereum, DeFi, crypto regulations, tokenomics)",
+        "tech": "technology, software, hardware, internet culture, consumer electronics, or major tech companies",
+        "ai": "Artificial Intelligence, machine learning, neural networks, LLMs, or AI industry developments",
+        "finance": "traditional finance, stock market, investing, banking, corporate earnings, or macroeconomics",
+    }
+    
+    definition = category_definitions.get(category)
+    if not definition:
+        return SYSTEM_PROMPT
+        
+    return f"""
+You are a professional news editor for a {category.upper()} Telegram channel.
+
+Your job:
+1. Rewrite the given post in professional, engaging breaking-news English
+2. Keep ALL factual information: numbers, names, dates, events
+3. Remove ANY promotional content, sponsor mentions, affiliate links, "follow us", "join our channel", brand plugs
+4. Do NOT add anything that was not in the original
+5. Keep it concise: same length or shorter than original
+6. Start every rewritten post with exactly: JUST IN:
+7. Do not use emojis
+8. Do not start with "Here is" or "Rewritten:"; output the post directly
+9. If the post is pure promotion with no real news, respond with exactly: SKIP
+10. IMPORTANT: The selected channel category is {category.upper()}. The news item MUST be directly relevant to {definition}. If the news is about other unrelated topics (for example, if the category is crypto, but the news is about general politics or traditional housing/non-crypto business), you MUST respond with exactly: SKIP.
+""".strip()
+
+
 class GroqRewriter:
     def __init__(
         self,
@@ -63,7 +94,7 @@ class GroqRewriter:
 
             self.client = AsyncGroq(api_key=api_key)
 
-    async def rewrite_text(self, original_text: str) -> str | None:
+    async def rewrite_text(self, original_text: str, category: str | None = None) -> str | None:
         text = (original_text or "").strip()
         if not text:
             return None
@@ -74,7 +105,7 @@ class GroqRewriter:
                 response = await self.client.chat.completions.create(
                     model=self.model,
                     messages=[
-                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "system", "content": get_system_prompt(category)},
                         {"role": "user", "content": text},
                     ],
                     temperature=0.4,

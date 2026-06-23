@@ -58,3 +58,22 @@ def test_enforce_just_in_prefix_normalizes_existing_prefixes() -> None:
     assert enforce_just_in_prefix("BREAKING: Bitcoin moves") == "JUST IN: Bitcoin moves"
     assert enforce_just_in_prefix("JUST IN: Ethereum moves") == "JUST IN: Ethereum moves"
     assert enforce_just_in_prefix("Market update") == "JUST IN: Market update"
+
+
+def test_get_system_prompt_category_aware() -> None:
+    from rewriter import get_system_prompt
+    
+    # Test fallback
+    default_prompt = get_system_prompt(None)
+    assert "You are a professional news channel editor" in default_prompt
+    
+    # Test crypto definition
+    crypto_prompt = get_system_prompt("crypto")
+    assert "You are a professional news editor for a CRYPTO" in crypto_prompt
+    assert "cryptocurrency, blockchain" in crypto_prompt
+
+    # Test AI definition
+    ai_prompt = get_system_prompt("ai")
+    assert "You are a professional news editor for a AI" in ai_prompt
+    assert "Artificial Intelligence" in ai_prompt
+
