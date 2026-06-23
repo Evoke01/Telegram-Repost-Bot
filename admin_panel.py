@@ -108,17 +108,17 @@ class AdminPanel:
         try:
             if data == "adm_home":
                 caption, kb = await self._render_admin_dashboard()
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_users_p"):
                 page = int(data.removeprefix("adm_users_p"))
                 caption, kb = await self._render_user_list(page)
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_user_"):
                 tg_id = int(data.removeprefix("adm_user_"))
                 caption, kb = await self._render_user_detail(tg_id)
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_addcr_"):
                 tg_id = int(data.removeprefix("adm_addcr_"))
@@ -131,7 +131,7 @@ class AdminPanel:
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{A['back']} Back", callback_data=f"adm_user_{tg_id}")]
                 ])
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_deductcr_"):
                 tg_id = int(data.removeprefix("adm_deductcr_"))
@@ -144,13 +144,13 @@ class AdminPanel:
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{A['back']} Back", callback_data=f"adm_user_{tg_id}")]
                 ])
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_toggle_"):
                 tg_id = int(data.removeprefix("adm_toggle_"))
                 await self._toggle_user_automation(tg_id)
                 caption, kb = await self._render_user_detail(tg_id)
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_setsub_"):
                 tg_id = int(data.removeprefix("adm_setsub_"))
@@ -173,7 +173,7 @@ class AdminPanel:
                         InlineKeyboardButton(f"{A['back']} Back to User", callback_data=f"adm_user_{tg_id}"),
                     ]
                 ])
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_givesub_"):
                 parts = data.removeprefix("adm_givesub_").split("_")
@@ -183,24 +183,24 @@ class AdminPanel:
                 caption, kb = await self._render_user_detail(tg_id)
                 action_str = f"Plan updated to {plan_code.upper()}" if plan_code != "none" else "Plan removed"
                 caption = f"✅ *{action_str} successfully!*\n\n{caption}"
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_subs_active":
                 caption, kb = await self._render_subscriptions("active")
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_subs_expired":
                 caption, kb = await self._render_subscriptions("expired")
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_inv_"):
                 status = data.removeprefix("adm_inv_")
                 caption, kb = await self._render_invoices(status)
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_analytics":
                 caption, kb = await self._render_analytics()
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_broadcast":
                 context.user_data["state"] = "ADMIN_BROADCAST"
@@ -212,7 +212,7 @@ class AdminPanel:
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")]
                 ])
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_broadcast_confirm":
                 pending = context.user_data.get("admin_broadcast_text")
@@ -229,16 +229,16 @@ class AdminPanel:
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")]
                 ])
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_broadcast_cancel":
                 context.user_data["admin_broadcast_text"] = None
                 caption, kb = await self._render_admin_dashboard()
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_promo_home":
                 caption, kb = await self._render_promo_home()
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data == "adm_promo_create":
                 context.user_data["state"] = "ADMIN_CREATE_PROMO"
@@ -255,24 +255,53 @@ class AdminPanel:
                 kb = InlineKeyboardMarkup([
                     [InlineKeyboardButton(f"{A['back']} Cancel", callback_data="adm_promo_home")]
                 ])
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
             elif data.startswith("adm_promo_del_"):
                 promo_id = data.removeprefix("adm_promo_del_")
                 await self.db.delete("promo_codes", {"id": promo_id})
                 caption, kb = await self._render_promo_home()
                 caption = f"✅ *Promo code deleted successfully!*\n\n{caption}"
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await self._safe_edit(query, caption, kb)
 
-        except Exception:
+        except Exception as exc:
             logger.exception("Admin panel callback error")
             try:
-                caption, kb = await self._render_admin_dashboard()
-                await query.edit_message_text(text=caption, reply_markup=kb, parse_mode="Markdown")
+                await query.answer(text=f"Error: {exc}", show_alert=True)
+            except Exception:
+                pass
+            try:
+                err_caption = (
+                    f"{A['cross']} *Admin Error*\n\n"
+                    f"Action: `{data}`\n"
+                    f"Error: {escape_markdown(str(exc))}\n\n"
+                    f"Tap below to go back."
+                )
+                kb = InlineKeyboardMarkup([
+                    [InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")]
+                ])
+                await self._safe_edit(query, err_caption, kb)
             except Exception:
                 pass
 
         return True
+
+    async def _safe_edit(self, query, caption: str, kb: InlineKeyboardMarkup) -> None:
+        """Edit message with Markdown, falling back to plain text on failure."""
+        try:
+            await query.edit_message_text(
+                text=caption, reply_markup=kb, parse_mode="Markdown"
+            )
+        except Exception as md_err:
+            logger.warning("Markdown edit failed (%s), retrying without parse_mode", md_err)
+            try:
+                # Strip markdown formatting for plain-text fallback
+                plain = caption.replace("*", "").replace("`", "")
+                await query.edit_message_text(
+                    text=plain, reply_markup=kb
+                )
+            except Exception:
+                logger.exception("Plain text edit also failed")
 
     # ─── Text input handler ────────────────────────────────────
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
