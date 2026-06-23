@@ -279,8 +279,14 @@ class ManagementBot:
                 caption, reply_markup = await self._render_settings(user_id, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
-            elif data == "help":
-                caption, reply_markup = await self._render_help(user_id, context)
+            elif data == "help" or data.startswith("help_"):
+                page_idx = 0
+                if data.startswith("help_"):
+                    try:
+                        page_idx = int(data.split("_")[1])
+                    except (IndexError, ValueError):
+                        page_idx = 0
+                caption, reply_markup = await self._render_help(user_id, context, page_idx)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data == "noop":
@@ -1111,21 +1117,91 @@ class ManagementBot:
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
-    async def _render_help(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
-        caption = (
-            f"{E['help']} *How It Works*\n"
-            f"{E['separator']}\n\n"
-            f"*1.* Add this bot as admin to your channel\n"
-            f"*2.* Pick a content category\n"
-            f"*3.* Subscribe to a plan\n"
-            f"*4.* AI posts curated content automatically\n\n"
-            f"{E['arrow']} Categories: Crypto, Tech, AI, Finance\n"
-            f"{E['arrow']} Payments: LTC (auto-detected)\n"
-            f"{E['arrow']} Referral: Earn on every payment\n\n"
-            f"{E['separator']}"
-        )
+    async def _render_help(self, user_id: int, context: ContextTypes.DEFAULT_TYPE, page_idx: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+        pages = [
+            # Page 0: Quick Start
+            (
+                f"🚀 *Axora Help: Quick Start* (1/4)\n"
+                f"{E['separator']}\n\n"
+                f"Axora is an AI-powered automation bot designed to curate, rewrite, and post engaging news to your Telegram channels.\n\n"
+                f"*Three Steps to Automate Your Channel:*\n"
+                f"1️⃣ *Add the Bot*: Make this bot an Admin in your channel.\n"
+                f"2️⃣ *Choose a Category*: Pick from Crypto, AI, Tech, or Finance.\n"
+                f"3️⃣ *Get a Plan*: Subscribe to Basic or Pro to start automated posts.\n\n"
+                f"Use the navigation buttons below to browse detailed setup guides.\n\n"
+                f"{E['separator']}"
+            ),
+            # Page 1: Channel Setup
+            (
+                f"📢 *Axora Help: Channel Setup* (2/4)\n"
+                f"{E['separator']}\n\n"
+                f"To post content automatically, Axora needs admin permissions in your channel.\n\n"
+                f"*Follow these exact steps:*\n"
+                f"1️⃣ Open your channel ➔ Info ➔ *Administrators*\n"
+                f"2️⃣ Tap *Add Administrator* ➔ Search for this bot's username.\n"
+                f"3️⃣ Give the bot the *Post Messages* permission (Required ✅).\n"
+                f"4️⃣ Go to *My Channels* from Axora's Dashboard.\n"
+                f"5️⃣ Tap *Add Channel* ➔ Send your channel username (e.g. `@mychannel`).\n\n"
+                f"⚠️ *Note*: If your channel is private, ensure the bot is added as admin first, then send its `-100` ID.\n\n"
+                f"{E['separator']}"
+            ),
+            # Page 2: AI & Categories
+            (
+                f"🤖 *Axora Help: AI & Categories* (3/4)\n"
+                f"{E['separator']}\n\n"
+                f"Axora curates and rewrites news using advanced AI to keep your channel's content fresh, unique, and highly engaging.\n\n"
+                f"*Available Categories:*\n"
+                f"• 🪙 *Crypto*: Real-time Bitcoin, Ethereum, DeFi, and Altcoin news.\n"
+                f"• 💹 *Finance*: Stock market updates, macroeconomics, and investing.\n"
+                f"• 💻 *Tech*: Gadgets, software updates, and tech giant news.\n"
+                f"• 🤖 *AI*: ChatGPT updates, LLMs, and machine learning breakthroughs.\n\n"
+                f"💡 *How it works*: Axora constantly monitors premium global feeds, filters them using smart classifiers, rewrites them into highly readable posts, and appends your custom branding.\n\n"
+                f"{E['separator']}"
+            ),
+            # Page 3: Billing & Referrals
+            (
+                f"💳 *Axora Help: Billing & Referrals* (4/4)\n"
+                f"{E['separator']}\n\n"
+                f"*Subscriptions:*\n"
+                f"• *Basic* ($9/mo): 1 Channel, 3 posts/day.\n"
+                f"• *Pro* ($19/mo): 3 Channels, 10 posts/day, custom branding.\n\n"
+                f"*Payment Flow:*\n"
+                f"1️⃣ Go to *Plans* ➔ Choose Basic/Pro ➔ Select LTC, TON, or USDT.\n"
+                f"2️⃣ Send the exact crypto amount to the generated invoice wallet.\n"
+                f"3️⃣ Tap *Check Payment*. Subscriptions activate within minutes.\n\n"
+                f"*Promo Codes & Referrals:*\n"
+                f"• *Promo Codes*: Redeem via Wallet ➔ Claim Promo to get free/extended days.\n"
+                f"• *Referrals*: Share your link from the *Referral* tab. Earn *20%* (Basic) or *25%* (Pro) commission on all purchases made by your referrals!\n\n"
+                f"{E['separator']}"
+            )
+        ]
 
-        keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
+        if page_idx < 0 or page_idx >= len(pages):
+            page_idx = 0
+
+        caption = pages[page_idx]
+
+        # Build pagination row
+        nav_buttons = []
+        prev_idx = page_idx - 1
+        next_idx = page_idx + 1
+
+        if prev_idx >= 0:
+            nav_buttons.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"help_{prev_idx}"))
+        else:
+            nav_buttons.append(InlineKeyboardButton("❌", callback_data="noop"))
+
+        nav_buttons.append(InlineKeyboardButton(f"Page {page_idx + 1}/{len(pages)}", callback_data="noop"))
+
+        if next_idx < len(pages):
+            nav_buttons.append(InlineKeyboardButton("Next ➡️", callback_data=f"help_{next_idx}"))
+        else:
+            nav_buttons.append(InlineKeyboardButton("❌", callback_data="noop"))
+
+        keyboard = [
+            nav_buttons,
+            [InlineKeyboardButton(f"{E['back']} Dashboard", callback_data="menu")]
+        ]
         return caption, InlineKeyboardMarkup(keyboard)
 
     # ─── Database helpers ──────────────────────────────────────
