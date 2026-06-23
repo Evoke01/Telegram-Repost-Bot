@@ -28,12 +28,27 @@ async def payment_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
         await asyncio.sleep(settings.payment_poll_seconds)
 
 
+from image_intel import ImageIntel, ImageAnalysis
+from rewriter import MultiAIRewriter, enforce_just_in_prefix
+
 async def post_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
     poster = BotPoster(settings.platform_bot_token)
-    rewriter = GroqRewriter(settings.groq_api_key, settings.groq_model)
+    rewriter = MultiAIRewriter(
+        groq_api_key=settings.groq_api_key,
+        groq_model=settings.groq_model,
+        mistral_api_key=settings.mistral_api_key,
+        mistral_model=settings.mistral_model,
+        gemini_api_key=settings.google_ai_api_key,
+        gemini_model=settings.gemini_model,
+    )
+    image_intel = ImageIntel(
+        api_key=settings.google_ai_api_key or "",
+        model=settings.gemini_model,
+    ) if settings.google_ai_api_key and settings.enable_image_intel else None
+
     while True:
         try:
-            await run_due_category_posts(settings, db, poster, rewriter)
+            await run_due_category_posts(settings, db, poster, rewriter, image_intel)
         except Exception:
             logger.exception("Post worker loop failed")
         await asyncio.sleep(settings.post_worker_seconds)
@@ -192,11 +207,14 @@ async def apply_referral_credit(db: SupabaseRestClient, invoice: dict) -> None:
         )
 
 
+import httpx
+
 async def run_due_category_posts(
     settings: SaasSettings,
     db: SupabaseRestClient,
     poster: BotPoster,
-    rewriter: GroqRewriter,
+    rewriter: MultiAIRewriter,
+    image_intel: ImageIntel | None = None,
 ) -> None:
     subscriptions = await db.select("subscriptions", {"status": "active"})
     active_users = {row["telegram_user_id"] for row in subscriptions if _not_expired(row["expires_at"])}
@@ -243,17 +261,53 @@ async def run_due_category_posts(
                     },
                 )
                 continue
-                
+
             text = enforce_just_in_prefix(rewritten)
+
+            image_url_to_post = item.image_url
+
+            if image_intel and item.image_url:
+                try:
+                    async with httpx.AsyncClient() as client:
+                        resp = await client.get(item.image_url, timeout=10)
+                        if resp.status_code < 400:
+                            analysis = await image_intel.analyze(resp.content, text, item.category)
+                            if analysis.recommendation == "skip":
+                                logger.warning("Skipping post due to NSFW or extreme spam image content")
+                                await db.insert(
+                                    "posted_items",
+                                    {
+                                        "telegram_user_id": config["telegram_user_id"],
+                                        "category": item.category,
+                                        "fingerprint": item.fingerprint,
+                                        "source_url": item.url,
+                                        "posted_at": datetime.now(timezone.utc).isoformat(),
+                                    },
+                                )
+                                continue
+                            elif analysis.recommendation == "post_text_only":
+                                image_url_to_post = None
+
+                            if analysis.visual_caption and analysis.relevance_score >= 5:
+                                text += f"\n\n📊 <i>{analysis.visual_caption}</i>"
+                            if analysis.extracted_text and analysis.relevance_score >= 5:
+                                text += f"\n\n📌 <b>Key Data:</b>\n<i>{analysis.extracted_text}</i>"
+                except Exception:
+                    logger.exception("Failed to download or analyze image, falling back")
+
+            # Apply bold formatting to the prefix
+            if text.startswith("JUST IN:"):
+                text = "<b>JUST IN:</b> " + text[8:].strip()
+
             branding = config.get("branding_text") or settings.default_branding_text
             if branding and branding.lower() not in text.lower():
-                text = f"{text}\n\n{branding}"
+                text = f"{text}\n\n<i>{branding}</i>"
                 
             channels = [c.strip() for c in config["target_channel"].split(",") if c.strip()]
             posted_any_channel = False
             for channel in channels:
                 try:
-                    await poster.post(channel, text, item.image_url)
+                    await poster.post(channel, text, image_url=image_url_to_post, source_url=item.url)
                     posted_any_channel = True
                 except Exception:
                     logger.exception(f"Failed to post to channel {channel}")

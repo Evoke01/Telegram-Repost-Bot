@@ -11,6 +11,14 @@ services:
         value: 3.11.9
       - key: GROQ_MODEL
         value: llama-3.1-8b-instant
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: GOOGLE_AI_API_KEY
+        sync: false
+      - key: AI_QUALITY_THRESHOLD
+        value: "5"
+      - key: ENABLE_IMAGE_INTEL
+        value: "true"
       - key: DEFAULT_BRANDING_TEXT
         value: ""
       - key: DEFAULT_POSTS_PER_DAY

@@ -1,7 +1,15 @@
+"""
+Multi-AI rewriter with cascading failover.
+
+Groq (primary) → Mistral (fallback #1) → Gemini (fallback #2)
+Includes provider health tracking and automatic recovery.
+"""
+
 import asyncio
 import re
 from typing import Any
 
+from ai_providers import AIProvider, GroqProvider, MistralProvider, GeminiProvider
 from logger import logger
 
 
@@ -75,55 +83,82 @@ Your job:
 """.strip()
 
 
-class GroqRewriter:
+class MultiAIRewriter:
+    """
+    Multi-provider AI rewriter with cascading failover.
+
+    Tries providers in order: Groq → Mistral → Gemini.
+    Skips unhealthy providers automatically.
+    Falls back to cleaned original text if all providers fail.
+    """
+
     def __init__(
         self,
-        api_key: str,
-        model: str,
-        retries: int = 3,
-        retry_delay_seconds: float = 2.0,
-        client: Any | None = None,
+        groq_api_key: str,
+        groq_model: str = "llama-3.1-8b-instant",
+        mistral_api_key: str | None = None,
+        mistral_model: str = "mistral-small-latest",
+        gemini_api_key: str | None = None,
+        gemini_model: str = "gemini-2.0-flash",
+        retries_per_provider: int = 2,
+        retry_delay_seconds: float = 1.5,
     ) -> None:
-        self.model = model
-        self.retries = max(1, retries)
+        self.retries_per_provider = max(1, retries_per_provider)
         self.retry_delay_seconds = retry_delay_seconds
-        if client is not None:
-            self.client = client
-        else:
-            from groq import AsyncGroq
 
-            self.client = AsyncGroq(api_key=api_key)
+        # Build provider chain in priority order
+        self.providers: list[AIProvider] = [
+            GroqProvider(groq_api_key, groq_model),
+        ]
+        if mistral_api_key:
+            self.providers.append(MistralProvider(mistral_api_key, mistral_model))
+        if gemini_api_key:
+            self.providers.append(GeminiProvider(gemini_api_key, gemini_model))
+
+        provider_names = [p.name for p in self.providers]
+        logger.info("MultiAIRewriter initialized with providers: %s", " → ".join(provider_names))
 
     async def rewrite_text(self, original_text: str, category: str | None = None) -> str | None:
+        """Rewrite text using the first available healthy provider."""
         text = (original_text or "").strip()
         if not text:
             return None
 
-        for attempt in range(1, self.retries + 1):
-            try:
-                logger.info("Sending text to Groq for rewrite")
-                response = await self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": get_system_prompt(category)},
-                        {"role": "user", "content": text},
-                    ],
-                    temperature=0.4,
-                    max_tokens=900,
+        system_prompt = get_system_prompt(category)
+
+        for provider in self.providers:
+            if not provider.health.is_healthy:
+                logger.info("Skipping unhealthy provider: %s", provider.name)
+                continue
+
+            for attempt in range(1, self.retries_per_provider + 1):
+                logger.info(
+                    "Rewrite attempt %d via %s",
+                    attempt,
+                    provider.name,
                 )
-                content = response.choices[0].message.content
-                rewritten = normalize_ai_output(content or "")
-                logger.info("Received Groq rewrite response")
-                if rewritten.upper() == "SKIP":
-                    return None
-                return enforce_just_in_prefix(rewritten) or enforce_just_in_prefix(text)
-            except Exception:
-                logger.exception("Groq rewrite failed on attempt %s", attempt)
-                if attempt < self.retries:
+                result = await provider.rewrite(text, system_prompt)
+
+                if result is not None:
+                    rewritten = normalize_ai_output(result)
+                    logger.info("Rewrite succeeded via %s", provider.name)
+
+                    if rewritten.upper() == "SKIP":
+                        return None
+                    return enforce_just_in_prefix(rewritten) or enforce_just_in_prefix(text)
+
+                if attempt < self.retries_per_provider:
                     await asyncio.sleep(self.retry_delay_seconds)
 
-        logger.warning("Groq unavailable; using cleaned original text as fallback")
+            logger.warning("Provider %s exhausted retries, trying next", provider.name)
+
+        logger.warning("All AI providers failed; using cleaned original text as fallback")
         return enforce_just_in_prefix(text)
+
+
+# ─── Keep backward compatibility ──────────────────────────────
+# Legacy alias so existing imports don't break
+GroqRewriter = MultiAIRewriter
 
 
 def handle_no_text(media_type: str) -> str:

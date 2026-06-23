@@ -1,4 +1,4 @@
-from telegram import Bot
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 
 
 MAX_MESSAGE = 4096
@@ -14,12 +14,20 @@ class BotPoster:
         target_channel: str,
         text: str,
         image_url: str | None = None,
+        source_url: str | None = None,
     ) -> None:
+        reply_markup = None
+        if source_url:
+            keyboard = [[InlineKeyboardButton("📰 Read Full Article", url=source_url)]]
+            reply_markup = InlineKeyboardMarkup(keyboard)
+
         if image_url:
             await self.bot.send_photo(
                 chat_id=target_channel,
                 photo=image_url,
                 caption=_limit(text, MAX_CAPTION),
+                parse_mode="HTML",
+                reply_markup=reply_markup,
             )
             return
 
@@ -27,6 +35,8 @@ class BotPoster:
             chat_id=target_channel,
             text=_limit(text, MAX_MESSAGE),
             disable_web_page_preview=True,
+            parse_mode="HTML",
+            reply_markup=reply_markup,
         )
 
 

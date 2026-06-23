@@ -75,7 +75,13 @@ class SaasSettings:
     supabase_url: str
     supabase_service_role_key: str
     groq_api_key: str
+    mistral_api_key: str | None = None
+    google_ai_api_key: str | None = None
     groq_model: str = "llama-3.1-8b-instant"
+    mistral_model: str = "mistral-small-latest"
+    gemini_model: str = "gemini-2.0-flash"
+    ai_quality_threshold: int = 5
+    enable_image_intel: bool = True
     ltc_wallet_address: str = ""
     ton_wallet_address: str = "UQCQhaI-WT_spBl8CqoLLM6G2umUwqIEl4rnU1E6Bkn78BsB"
     usdt_trc20_wallet_address: str = "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6"
@@ -96,8 +102,13 @@ def load_saas_settings() -> SaasSettings:
         supabase_url=_required("SUPABASE_URL").rstrip("/"),
         supabase_service_role_key=_required("SUPABASE_SERVICE_ROLE_KEY"),
         groq_api_key=_required("GROQ_API_KEY"),
-        groq_model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip()
-        or "llama-3.1-8b-instant",
+        mistral_api_key=os.getenv("MISTRAL_API_KEY", "").strip() or None,
+        google_ai_api_key=os.getenv("GOOGLE_AI_API_KEY", "").strip() or None,
+        groq_model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant",
+        mistral_model=os.getenv("MISTRAL_MODEL", "mistral-small-latest").strip() or "mistral-small-latest",
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash",
+        ai_quality_threshold=_int_env("AI_QUALITY_THRESHOLD", 5),
+        enable_image_intel=os.getenv("ENABLE_IMAGE_INTEL", "true").strip().lower() in ("true", "1", "yes"),
         ltc_wallet_address=os.getenv("LTC_WALLET_ADDRESS", "").strip(),
         ton_wallet_address=os.getenv("TON_WALLET_ADDRESS", "UQCQhaI-WT_spBl8CqoLLM6G2umUwqIEl4rnU1E6Bkn78BsB").strip(),
         usdt_trc20_wallet_address=os.getenv("USDT_TRC20_WALLET_ADDRESS", os.getenv("TRX_WALLET_ADDRESS", "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6")).strip(),
@@ -105,10 +116,7 @@ def load_saas_settings() -> SaasSettings:
         ltc_confirmations_required=_int_env("LTC_CONFIRMATIONS_REQUIRED", 2),
         payment_poll_seconds=_int_env("PAYMENT_POLL_SECONDS", 300),
         post_worker_seconds=_int_env("POST_WORKER_SECONDS", 300),
-        default_branding_text=os.getenv(
-            "DEFAULT_BRANDING_TEXT",
-            "",
-        ).strip(),
+        default_branding_text=os.getenv("DEFAULT_BRANDING_TEXT", "").strip(),
         default_posts_per_day=_int_env("DEFAULT_POSTS_PER_DAY", 3),
         admin_usernames=[
             u.strip().lower().lstrip("@")

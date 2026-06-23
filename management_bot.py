@@ -680,7 +680,7 @@ class ManagementBot:
         caption = (
             f"🚀 *Welcome to Axora Dashboard*\n\n"
             f"The #1 automated Telegram channel content bot.\n"
-            f"AI-powered news posts delivered to your channel.\n\n"
+            f"🧠 *Powered by Multi-AI & Vision Intelligence*\n\n"
             f"💰 Balance: ${balance}\n"
             f"📊 Plan: {plan_str}\n"
             f"📢 Channels: {ch_str}\n"
@@ -1149,13 +1149,13 @@ class ManagementBot:
             (
                 f"🤖 *Axora Help: AI & Categories* (3/4)\n"
                 f"{E['separator']}\n\n"
-                f"Axora curates and rewrites news using advanced AI to keep your channel's content fresh, unique, and highly engaging.\n\n"
+                f"Axora curates and rewrites news using a highly advanced Multi-AI system (Groq, Mistral, Gemini) to keep your channel's content fresh and engaging.\n\n"
                 f"*Available Categories:*\n"
                 f"• 🪙 *Crypto*: Real-time Bitcoin, Ethereum, DeFi, and Altcoin news.\n"
                 f"• 💹 *Finance*: Stock market updates, macroeconomics, and investing.\n"
                 f"• 💻 *Tech*: Gadgets, software updates, and tech giant news.\n"
                 f"• 🤖 *AI*: ChatGPT updates, LLMs, and machine learning breakthroughs.\n\n"
-                f"💡 *How it works*: Axora constantly monitors premium global feeds, filters them using smart classifiers, rewrites them into highly readable posts, and appends your custom branding.\n\n"
+                f"💡 *Vision Intelligence*: Axora uses Google Gemini Vision to scan images for watermarks, logos, and NSFW content before posting, ensuring your channel remains 100% premium and brand-safe.\n\n"
                 f"{E['separator']}"
             ),
             # Page 3: Billing & Referrals
