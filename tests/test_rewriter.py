@@ -1,53 +1,32 @@
-from types import SimpleNamespace
-
+from unittest.mock import AsyncMock, patch
 import pytest
 
 from rewriter import GroqRewriter, enforce_just_in_prefix, normalize_ai_output
 
 
-class FakeCompletions:
-    def __init__(self, responses):
-        self.responses = list(responses)
-
-    async def create(self, **kwargs):
-        response = self.responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        return SimpleNamespace(
-            choices=[
-                SimpleNamespace(message=SimpleNamespace(content=response)),
-            ]
-        )
-
-
-class FakeClient:
-    def __init__(self, responses):
-        self.chat = SimpleNamespace(completions=FakeCompletions(responses))
-
-
 @pytest.mark.asyncio
 async def test_rewriter_returns_none_on_skip() -> None:
-    rewriter = GroqRewriter(
-        api_key="unused",
-        model="test-model",
-        retry_delay_seconds=0,
-        client=FakeClient(["SKIP"]),
-    )
-
-    assert await rewriter.rewrite_text("promo only") is None
+    with patch("ai_providers.GroqProvider.rewrite", new_callable=AsyncMock) as mock_rewrite:
+        mock_rewrite.return_value = "SKIP"
+        rewriter = GroqRewriter(
+            groq_api_key="unused",
+            groq_model="test-model",
+            retry_delay_seconds=0,
+        )
+        assert await rewriter.rewrite_text("promo only") is None
 
 
 @pytest.mark.asyncio
 async def test_rewriter_falls_back_after_failures() -> None:
-    rewriter = GroqRewriter(
-        api_key="unused",
-        model="test-model",
-        retries=2,
-        retry_delay_seconds=0,
-        client=FakeClient([RuntimeError("down"), RuntimeError("still down")]),
-    )
-
-    assert await rewriter.rewrite_text("clean text") == "JUST IN: clean text"
+    with patch("ai_providers.GroqProvider.rewrite", new_callable=AsyncMock) as mock_rewrite:
+        mock_rewrite.return_value = None
+        rewriter = GroqRewriter(
+            groq_api_key="unused",
+            groq_model="test-model",
+            retries_per_provider=2,
+            retry_delay_seconds=0,
+        )
+        assert await rewriter.rewrite_text("clean text") == "JUST IN: clean text"
 
 
 def test_normalize_ai_output_decodes_unicode_escapes() -> None:

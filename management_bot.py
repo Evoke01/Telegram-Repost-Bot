@@ -1265,16 +1265,20 @@ class ManagementBot:
             {"telegram_user_id": telegram_user_id},
             limit=1,
         )
-        payload = {
-            "telegram_user_id": telegram_user_id,
-            "posts_per_day": self.settings.default_posts_per_day,
-            "branding_text": self.settings.default_branding_text,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            **patch,
-        }
         if existing:
+            payload = {
+                **patch,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
             await self.db.update("automation_configs", {"id": existing[0]["id"]}, payload)
         else:
+            payload = {
+                "telegram_user_id": telegram_user_id,
+                "posts_per_day": self.settings.default_posts_per_day,
+                "branding_text": self.settings.default_branding_text,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                **patch,
+            }
             await self.db.insert("automation_configs", payload)
 
     async def _send_input_error(
