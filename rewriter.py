@@ -60,7 +60,12 @@ def get_system_prompt(category: str | None = None) -> str:
         "tech": "technology, software, hardware, internet culture, consumer electronics, or major tech companies",
         "ai": "Artificial Intelligence, machine learning, neural networks, LLMs, or AI industry developments",
         "finance": "traditional finance, stock market, investing, banking, corporate earnings, or macroeconomics",
+        "hacking": "cybersecurity, data breaches, ransomware, malware, hacking incidents, vulnerability disclosures, or cyber threat intelligence",
+        "fragment": "Telegram username auctions, anonymous Telegram numbers, TON blockchain asset sales, Fragment.com listings, or Telegram gift/collectible trading. STRICT: if the article is not directly about Fragment.com, Telegram usernames/numbers, TON-based asset auctions, or Telegram digital gifts, respond with exactly: SKIP",
+        "ogusers": "OGUsers forum activity, social media account trading or theft, gamer tag/username marketplace news, cybercrime account-related arrests or law enforcement actions. STRICT: if the article is not directly about OGUsers, account trading marketplaces, or stolen social media/gaming accounts, respond with exactly: SKIP",
+        "gaming": "video games, gaming industry news, esports, game releases, gaming hardware, or major gaming company announcements",
     }
+
     
     definition = category_definitions.get(category)
     if not definition:

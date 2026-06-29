@@ -16,6 +16,7 @@ create table if not exists automation_configs (
     posts_per_day integer not null default 3,
     branding_text text not null default '',
     enabled boolean not null default true,
+    show_source boolean not null default true,
     last_posted_at timestamptz,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
@@ -82,3 +83,8 @@ alter table posted_items enable row level security;
 create index if not exists invoices_status_idx on invoices(status, crypto_asset);
 create index if not exists subscriptions_active_idx on subscriptions(status, expires_at);
 create index if not exists posted_items_user_fingerprint_idx on posted_items(telegram_user_id, fingerprint);
+
+-- ─── Migrations for existing databases ────────────────────────────────────────
+-- Run these once in your Supabase SQL editor if you already have an existing deployment:
+--
+-- ALTER TABLE automation_configs ADD COLUMN IF NOT EXISTS show_source boolean NOT NULL DEFAULT true;

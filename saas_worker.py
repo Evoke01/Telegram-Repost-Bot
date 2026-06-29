@@ -254,7 +254,7 @@ async def run_due_category_posts(
             if existing:
                 continue
                 
-            base_text = f"{item.title}\n\n{item.summary}\n\nSource: {item.url}".strip()
+            base_text = f"{item.title}\n\n{item.summary}".strip()
             rewritten = await rewriter.rewrite_text(base_text, category=item.category)
             
             if rewritten is None:
@@ -314,8 +314,16 @@ async def run_due_category_posts(
                 branding = config.get("branding_text") or settings.default_branding_text
 
             if branding and branding.lower() not in text.lower():
-                text = f"{text}\n\n<i>{branding}</i>"
+                # If branding already contains HTML (premium emojis, bold, italic) render it raw;
+                # otherwise wrap in <i> for the default italic style.
+                if "<" in branding and ">" in branding:
+                    text = f"{text}\n\n{branding}"
+                else:
+                    text = f"{text}\n\n<i>{branding}</i>"
                 
+            show_source = config.get("show_source", True)
+            source_url_for_post = item.url if show_source else None
+
             channels = [c.strip() for c in config["target_channel"].split(",") if c.strip()]
             # Limit target channels to plan limits
             channels = channels[:plan.max_channels]
@@ -323,7 +331,7 @@ async def run_due_category_posts(
             posted_any_channel = False
             for channel in channels:
                 try:
-                    await poster.post(channel, text, image_url=image_url_to_post, source_url=item.url)
+                    await poster.post(channel, text, image_url=image_url_to_post, source_url=source_url_for_post)
                     posted_any_channel = True
                 except Exception:
                     logger.exception(f"Failed to post to channel {channel}")

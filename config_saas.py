@@ -26,6 +26,27 @@ DEFAULT_CATEGORY_FEEDS = {
         "https://www.investing.com/rss/news.rss",
         "https://www.marketwatch.com/rss/topstories",
     ],
+    "hacking": [
+        "https://feeds.feedburner.com/TheHackersNews",
+        "https://www.bleepingcomputer.com/feed/",
+        "https://krebsonsecurity.com/feed/",
+    ],
+    "fragment": [
+        # TON ecosystem / Telegram assets — AI filters for Fragment-specific content
+        "https://cointelegraph.com/tags/ton/rss",
+        "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        "https://cointelegraph.com/rss",
+    ],
+    "ogusers": [
+        # Cybercrime / account trading news — AI filters for OGUsers-relevant content
+        "https://www.bleepingcomputer.com/feed/",
+        "https://krebsonsecurity.com/feed/",
+        "https://www.databreaches.net/feed/",
+    ],
+    "gaming": [
+        "https://feeds.ign.com/ign/all",
+        "https://kotaku.com/rss",
+    ],
 }
 
 

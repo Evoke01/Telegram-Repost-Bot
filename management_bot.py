@@ -277,6 +277,14 @@ class ManagementBot:
                 caption, reply_markup = await self._render_settings(user_id, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
+            elif data == "toggle_source":
+                cache = await self._get_cached_data(user_id, context)
+                current_source = cache["config_data"].get("show_source", True)
+                await self._upsert_config(user_id, {"show_source": not current_source})
+                context.user_data["cache"] = None
+                caption, reply_markup = await self._render_settings(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
             elif data == "help" or data.startswith("help_"):
                 page_idx = 0
                 if data.startswith("help_"):
@@ -525,7 +533,10 @@ class ManagementBot:
             await update.message.reply_text(f"Redeemed promo code! Granted {days} days of {plan_code.upper()} plan.")
 
         elif state == "WAITING_BRANDING_INPUT":
-            branding_val = "" if text.lower() in ("none", "empty") else text
+            # Use text_html to preserve premium emojis (<tg-emoji>) and bold/italic formatting
+            raw_text = text  # plain text for none/empty check
+            html_text = (update.message.text_html or "").strip()
+            branding_val = "" if raw_text.lower() in ("none", "empty") else html_text
             await self._upsert_config(user_id, {"branding_text": branding_val})
             context.user_data["cache"] = None
 
@@ -767,10 +778,14 @@ class ManagementBot:
         )
 
         cat_map = [
-            ("Crypto",  "crypto",  E["crypto"]),
-            ("Finance", "finance", E["finance"]),
-            ("Tech",    "tech",    E["tech"]),
-            ("AI",      "ai",      E["ai"]),
+            ("Crypto",   "crypto",    E["crypto"]),
+            ("Finance",  "finance",   E["finance"]),
+            ("Tech",     "tech",      E["tech"]),
+            ("AI",       "ai",        E["ai"]),
+            ("Hacking",  "hacking",   "🔓"),
+            ("Gaming",   "gaming",    "🎮"),
+            ("Fragment", "fragment",  "🔷"),
+            ("OGUsers",  "ogusers",   "🕵️"),
         ]
         keyboard = []
         row = []
@@ -780,6 +795,8 @@ class ManagementBot:
             if len(row) == 2:
                 keyboard.append(row)
                 row = []
+        if row:
+            keyboard.append(row)
         keyboard.append([InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")])
 
         return caption, InlineKeyboardMarkup(keyboard)
@@ -817,14 +834,19 @@ class ManagementBot:
     async def _render_plans(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         has_sub = self._has_active_sub(cache)
-        current_plan = cache["sub_data"].get("plan_code") if has_sub else None
+        current_plan = cache["sub_data"].get("plan_code") if has_sub else "free"
 
+        free_mark  = f" {E['active']} Current" if current_plan == "free"  else ""
         basic_mark = f" {E['active']} Current" if current_plan == "basic" else ""
-        pro_mark = f" {E['active']} Current" if current_plan == "pro" else ""
+        pro_mark   = f" {E['active']} Current" if current_plan == "pro"   else ""
 
         caption = (
             f"{E['crown']} *Subscription Plans*\n"
             f"{E['separator']}\n\n"
+            f"🆓 *Free* — $0/mo{free_mark}\n"
+            f"    {E['arrow']} 1 channel\n"
+            f"    {E['arrow']} 3 posts/day\n"
+            f"    {E['arrow']} Forced branding (Powered by @Axoraopsbot)\n\n"
             f"{E['diamond']} *Basic* — $9/mo{basic_mark}\n"
             f"    {E['arrow']} 1 channel\n"
             f"    {E['arrow']} 3 posts/day\n"
@@ -1138,6 +1160,7 @@ class ManagementBot:
         posts_per_day = config_data.get("posts_per_day", self.settings.default_posts_per_day)
         branding_text = config_data.get("branding_text", self.settings.default_branding_text)
         enabled = config_data.get("enabled", True)
+        show_source = config_data.get("show_source", True)
 
         target_channels = config_data.get("target_channel") or ""
         channels = [c.strip() for c in target_channels.split(",") if c.strip()]
@@ -1153,20 +1176,28 @@ class ManagementBot:
             auto_str = f"{E['pause']} Paused"
 
         branding_display = f"`{branding_text}`" if branding_text else "Not set"
+        source_str = f"{E['active']} On" if show_source else f"{E['inactive']} Off"
+        source_toggle_label = f"🔗 Source Link: {source_str}"
 
         caption = (
             f"{E['settings']} *Settings*\n"
             f"{E['separator']}\n\n"
             f"{E['arrow']}  Posts/day: *{posts_per_day}*\n"
             f"{E['arrow']}  Branding: {branding_display}\n"
+            f"{E['arrow']}  Source Button: *{source_str}*\n"
             f"{E['arrow']}  Automation: {auto_str}\n\n"
             f"{E['separator']}"
         )
 
+        branding_label = f"{E['lock']} Branding (Paid)" if not has_sub else f"{E['active']} Branding"
+
         keyboard = [
             [
-                InlineKeyboardButton(f"{E['lock']} Branding" if not has_sub else f"{E['active']} Branding", callback_data="change_branding"),
+                InlineKeyboardButton(branding_label, callback_data="change_branding"),
                 InlineKeyboardButton("Posts/Day", callback_data="change_posts"),
+            ],
+            [
+                InlineKeyboardButton(source_toggle_label, callback_data="toggle_source"),
             ],
             [
                 InlineKeyboardButton(

@@ -213,6 +213,11 @@ class AdminPanel:
                 caption, kb = await self._render_analytics()
                 await self._safe_edit(query, caption, kb)
 
+            elif data.startswith("adm_channels_p"):
+                page = int(data.removeprefix("adm_channels_p"))
+                caption, kb = await self._render_channel_overview(page)
+                await self._safe_edit(query, caption, kb)
+
             elif data == "adm_broadcast":
                 context.user_data["state"] = "ADMIN_BROADCAST"
                 caption = (
@@ -466,6 +471,9 @@ class AdminPanel:
             [
                 InlineKeyboardButton(f"{A['broadcast']} Broadcast", callback_data="adm_broadcast"),
                 InlineKeyboardButton("🎫 Promo Codes", callback_data="adm_promo_home"),
+            ],
+            [
+                InlineKeyboardButton("📢 Channel Overview", callback_data="adm_channels_p0"),
             ],
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -833,6 +841,83 @@ class AdminPanel:
         buttons.append([
             InlineKeyboardButton("➕ Create Promo", callback_data="adm_promo_create"),
         ])
+        buttons.append([InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")])
+        
+        return caption, InlineKeyboardMarkup(buttons)
+
+    async def _render_channel_overview(self, page: int) -> tuple[str, InlineKeyboardMarkup]:
+        configs = await self.db.select("automation_configs")
+        users = await self.db.select("users")
+        subs = await self.db.select("subscriptions", {"status": "active"})
+        
+        user_map = {u.get("telegram_user_id"): u for u in users}
+        sub_map = {s.get("telegram_user_id"): s for s in subs if _not_expired(s.get("expires_at", ""))}
+        
+        # Sort configs by user joining date or fallback to ID
+        configs.sort(key=lambda c: user_map.get(c.get("telegram_user_id"), {}).get("created_at", ""), reverse=True)
+        
+        total = len(configs)
+        page_size = 5
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(page, total_pages - 1))
+        start = page * page_size
+        page_configs = configs[start:start + page_size]
+        
+        lines = [
+            f"📢 *Channel Overview* — Page {page + 1}/{total_pages}\n"
+            f"{A['separator']}\n"
+        ]
+        
+        for c in page_configs:
+            tg_id = c.get("telegram_user_id")
+            user = user_map.get(tg_id, {})
+            sub = sub_map.get(tg_id, {})
+            
+            uname = user.get("username") or "—"
+            plan_code = sub.get("plan_code", "free").upper()
+            
+            target_channels = c.get("target_channel") or "None"
+            category = (c.get("category") or "None").capitalize()
+            enabled = c.get("enabled", True)
+            status_str = "🟢 Active" if enabled else "🔴 Paused"
+            
+            lines.append(
+                f"👤 *@{escape_markdown(uname)}* (`{tg_id}`)\n"
+                f"· Plan: *{plan_code}*\n"
+                f"· Category: *{category}* | Status: {status_str}\n"
+                f"· Channels: `{target_channels}`\n"
+                f"────────────────"
+            )
+            
+        if not page_configs:
+            lines.append("No channel configurations found.")
+            
+        caption = "\n".join(lines) + f"\n\n{A['separator']}"
+        
+        buttons: list[list[InlineKeyboardButton]] = []
+        
+        # Quick access to user details
+        row: list[InlineKeyboardButton] = []
+        for c in page_configs:
+            tg_id = c.get("telegram_user_id")
+            user = user_map.get(tg_id, {})
+            uname = user.get("username") or str(tg_id)
+            row.append(InlineKeyboardButton(f"👤 @{uname}", callback_data=f"adm_user_{tg_id}"))
+            if len(row) == 2:
+                buttons.append(row)
+                row = []
+        if row:
+            buttons.append(row)
+            
+        # Pagination
+        nav: list[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("◀ Prev", callback_data=f"adm_channels_p{page - 1}"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ▶", callback_data=f"adm_channels_p{page + 1}"))
+        if nav:
+            buttons.append(nav)
+            
         buttons.append([InlineKeyboardButton(f"{A['back']} Admin Panel", callback_data="adm_home")])
         
         return caption, InlineKeyboardMarkup(buttons)
