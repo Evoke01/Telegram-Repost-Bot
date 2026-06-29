@@ -23,7 +23,7 @@ PLANS = {
     "basic": Plan(
         code="basic",
         name="Basic",
-        monthly_usd=9.0,
+        monthly_usd=1.0,
         max_channels=1,
         posts_per_day=3,
         referral_commission_pct=20.0,

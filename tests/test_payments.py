@@ -19,8 +19,8 @@ def test_build_invoice_quote_adds_unique_amount() -> None:
         expiry_minutes=60,
     )
 
-    assert quote.usd_amount == Decimal("9.0")
-    assert quote.crypto_amount > Decimal("0.09")
+    assert quote.usd_amount == Decimal("1.0")
+    assert quote.crypto_amount > Decimal("0.01")
 
 
 def test_build_invoice_quote_supports_credit_adjusted_usd() -> None:

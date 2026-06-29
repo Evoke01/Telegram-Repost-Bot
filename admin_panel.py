@@ -48,6 +48,24 @@ A = {
 
 PAGE_SIZE = 8
 
+# Human-readable display names for category codes (mirrors management_bot.py)
+_CAT_LABELS: dict[str, str] = {
+    "crypto":   "Crypto",
+    "finance":  "Finance",
+    "tech":     "Tech",
+    "ai":       "AI",
+    "hacking":  "Hacking",
+    "gaming":   "Gaming",
+    "fragment": "Usernames",
+    "ogusers":  "OGU",
+}
+
+
+def _cat_label(code: str | None) -> str:
+    if not code:
+        return "—"
+    return _CAT_LABELS.get(code.lower(), code.capitalize())
+
 
 def escape_markdown(text: str) -> str:
     if not text:
@@ -550,7 +568,7 @@ class AdminPanel:
         created = _short_dt(user.get("created_at", ""))
 
         channel = config.get("target_channel") or "—"
-        category = (config.get("category") or "—").capitalize()
+        category = _cat_label(config.get("category"))
         posts_day = config.get("posts_per_day", "—")
         enabled = config.get("enabled", True)
         automation_str = f"{A['active']} On" if enabled else f"{A['pause']} Off"
@@ -877,7 +895,7 @@ class AdminPanel:
             plan_code = sub.get("plan_code", "free").upper()
             
             target_channels = c.get("target_channel") or "None"
-            category = (c.get("category") or "None").capitalize()
+            category = _cat_label(c.get("category"))
             enabled = c.get("enabled", True)
             status_str = "🟢 Active" if enabled else "🔴 Paused"
             

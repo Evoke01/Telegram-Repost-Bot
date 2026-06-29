@@ -62,6 +62,26 @@ def _format_expiry(value: str) -> str:
         return ""
 
 
+# Human-readable display names for category codes
+CAT_LABELS: dict[str, str] = {
+    "crypto":   "Crypto",
+    "finance":  "Finance",
+    "tech":     "Tech",
+    "ai":       "AI",
+    "hacking":  "Hacking",
+    "gaming":   "Gaming",
+    "fragment": "Usernames",
+    "ogusers":  "OGU",
+}
+
+
+def _cat_label(code: str | None) -> str:
+    """Return the human-readable label for a category code."""
+    if not code:
+        return "None"
+    return CAT_LABELS.get(code.lower(), code.capitalize())
+
+
 class ManagementBot:
     def __init__(self, settings: SaasSettings, db: SupabaseRestClient) -> None:
         self.settings = settings
@@ -677,7 +697,7 @@ class ManagementBot:
         ch_str = f"{len(channels)}/{max_ch} connected"
 
         category = config_data.get("category")
-        cat_str = category.capitalize() if category else "None"
+        cat_str = _cat_label(category)
 
         caption = (
             f"🚀 *Welcome to Axora Dashboard*\n\n"
@@ -767,7 +787,7 @@ class ManagementBot:
         config_data = cache["config_data"]
         current_category = config_data.get("category")
 
-        cat_str = current_category.capitalize() if current_category else "Not set"
+        cat_str = _cat_label(current_category) if current_category else "Not set"
 
         caption = (
             f"{E['category']} *Categories*\n"
@@ -778,14 +798,14 @@ class ManagementBot:
         )
 
         cat_map = [
-            ("Crypto",   "crypto",    E["crypto"]),
-            ("Finance",  "finance",   E["finance"]),
-            ("Tech",     "tech",      E["tech"]),
-            ("AI",       "ai",        E["ai"]),
-            ("Hacking",  "hacking",   "🔓"),
-            ("Gaming",   "gaming",    "🎮"),
-            ("Fragment", "fragment",  "🔷"),
-            ("OGUsers",  "ogusers",   "🕵️"),
+            ("Crypto",     "crypto",    E["crypto"]),
+            ("Finance",    "finance",   E["finance"]),
+            ("Tech",       "tech",      E["tech"]),
+            ("AI",         "ai",        E["ai"]),
+            ("Hacking",    "hacking",   "🔓"),
+            ("Gaming",     "gaming",    "🎮"),
+            ("Usernames",  "fragment",  "🔷"),
+            ("OGU",        "ogusers",   "🕵️"),
         ]
         keyboard = []
         row = []
@@ -836,6 +856,10 @@ class ManagementBot:
         has_sub = self._has_active_sub(cache)
         current_plan = cache["sub_data"].get("plan_code") if has_sub else "free"
 
+        free_plan  = get_plan("free")
+        basic_plan = get_plan("basic")
+        pro_plan   = get_plan("pro")
+
         free_mark  = f" {E['active']} Current" if current_plan == "free"  else ""
         basic_mark = f" {E['active']} Current" if current_plan == "basic" else ""
         pro_mark   = f" {E['active']} Current" if current_plan == "pro"   else ""
@@ -844,30 +868,30 @@ class ManagementBot:
             f"{E['crown']} *Subscription Plans*\n"
             f"{E['separator']}\n\n"
             f"🆓 *Free* — $0/mo{free_mark}\n"
-            f"    {E['arrow']} 1 channel\n"
-            f"    {E['arrow']} 3 posts/day\n"
+            f"    {E['arrow']} {free_plan.max_channels} channel\n"
+            f"    {E['arrow']} {free_plan.posts_per_day} posts/day\n"
             f"    {E['arrow']} Forced branding (Powered by @Axoraopsbot)\n\n"
-            f"{E['diamond']} *Basic* — $9/mo{basic_mark}\n"
-            f"    {E['arrow']} 1 channel\n"
-            f"    {E['arrow']} 3 posts/day\n"
-            f"    {E['arrow']} 20% referral commission\n\n"
-            f"{E['star']} *Pro* — $19/mo{pro_mark}\n"
-            f"    {E['arrow']} 3 channels\n"
-            f"    {E['arrow']} 10 posts/day\n"
-            f"    {E['arrow']} 25% referral commission\n\n"
+            f"{E['diamond']} *Basic* — ${basic_plan.monthly_usd:.0f}/mo{basic_mark}\n"
+            f"    {E['arrow']} {basic_plan.max_channels} channel\n"
+            f"    {E['arrow']} {basic_plan.posts_per_day} posts/day\n"
+            f"    {E['arrow']} {basic_plan.referral_commission_pct:.0f}% referral commission\n\n"
+            f"{E['star']} *Pro* — ${pro_plan.monthly_usd:.0f}/mo{pro_mark}\n"
+            f"    {E['arrow']} {pro_plan.max_channels} channels\n"
+            f"    {E['arrow']} {pro_plan.posts_per_day} posts/day\n"
+            f"    {E['arrow']} {pro_plan.referral_commission_pct:.0f}% referral commission\n\n"
             f"{E['separator']}"
         )
 
-        basic_btn_text = f"{E['diamond']} Basic — $9"
-        pro_btn_text = f"{E['star']} Pro — $19"
+        basic_btn_text = f"{E['diamond']} Basic — ${basic_plan.monthly_usd:.0f}"
+        pro_btn_text   = f"{E['star']} Pro — ${pro_plan.monthly_usd:.0f}"
         basic_callback = "buy_basic"
-        pro_callback = "buy_pro"
+        pro_callback   = "buy_pro"
 
         if current_plan == "pro":
             basic_btn_text = "🔒 Basic (Downgrade Locked)"
-            pro_btn_text = "✅ Pro (Active)"
+            pro_btn_text   = "✅ Pro (Active)"
             basic_callback = "noop"
-            pro_callback = "noop"
+            pro_callback   = "noop"
         elif current_plan == "basic":
             basic_btn_text = "✅ Basic (Active)"
             basic_callback = "noop"
