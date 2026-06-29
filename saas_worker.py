@@ -381,11 +381,9 @@ async def first_unposted_item(
 
 
 async def build_post_text(rewriter: GroqRewriter, item: ContentItem, branding_text: str) -> str:
-    base = f"{item.title}\n\n{item.summary}\n\nSource: {item.url}".strip()
+    base = f"{item.title}\n\n{item.summary}".strip()
     rewritten = await rewriter.rewrite_text(base, category=item.category)
     body = enforce_just_in_prefix(rewritten or base)
-    if branding_text and branding_text.lower() not in body.lower():
-        body = f"{body}\n\n{branding_text}"
     return body
 
 

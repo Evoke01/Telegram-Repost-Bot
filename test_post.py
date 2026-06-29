@@ -5,6 +5,8 @@ from supabase_client import SupabaseRestClient
 from rewriter import GroqRewriter
 from saas_worker import fetch_category_items, build_post_text
 
+ALERT_EMOJI = '<tg-emoji emoji-id="5447644880824181073">⚡</tg-emoji>'
+
 async def main():
     print("Loading settings...")
     settings = load_saas_settings()
@@ -56,27 +58,59 @@ async def main():
     print("\nGenerating AI post content via Groq...")
     try:
         text = await build_post_text(GroqRewriter(settings.groq_api_key, settings.groq_model), item, branding)
-        print("AI Rewriting complete. Caption preview:")
-        print("="*60)
-        print(text)
-        print("="*60)
     except Exception as exc:
         print(f"❌ AI Rewriter failed: {exc}")
         return
+
+    # ── Apply premium emoji + bold prefix (same as saas_worker) ──
+    if text.startswith("JUST IN:"):
+        text = f"{ALERT_EMOJI} <b>JUST IN:</b> " + text[8:].strip()
+    elif text.startswith("BREAKING:"):
+        text = f"{ALERT_EMOJI} <b>BREAKING:</b> " + text[9:].strip()
+
+    # ── Apply branding (same as saas_worker) ──
+    if branding and branding.lower() not in text.lower():
+        if "<" in branding and ">" in branding:
+            text = f"{text}\n\n{branding}"
+        else:
+            text = f"{text}\n\n<i>{branding}</i>"
+
+    print("AI Rewriting complete. Caption preview:")
+    print("="*60)
+    print(text)
+    print("="*60)
         
     print("\nPosting to Telegram via direct HTTP API...")
     try:
         import httpx
-        url = f"https://api.telegram.org/bot{settings.platform_bot_token}/sendPhoto" if item.image_url else f"https://api.telegram.org/bot{settings.platform_bot_token}/sendMessage"
-        payload = {
-            "chat_id": channel,
-        }
+        import json
+
+        # ── Build inline source button (same as bot_poster) ──
+        reply_markup = json.dumps({
+            "inline_keyboard": [[
+                {"text": "📰 Read Full Article", "url": item.url}
+            ]]
+        })
+
+        base_url = f"https://api.telegram.org/bot{settings.platform_bot_token}"
         if item.image_url:
-            payload["photo"] = item.image_url
-            payload["caption"] = text
+            url = f"{base_url}/sendPhoto"
+            payload = {
+                "chat_id": channel,
+                "photo": item.image_url,
+                "caption": text,
+                "parse_mode": "HTML",
+                "reply_markup": reply_markup,
+            }
         else:
-            payload["text"] = text
-            payload["disable_web_page_preview"] = True
+            url = f"{base_url}/sendMessage"
+            payload = {
+                "chat_id": channel,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "reply_markup": reply_markup,
+            }
             
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, json=payload)
