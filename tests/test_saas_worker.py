@@ -1,8 +1,11 @@
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from saas_worker import _add_month_iso, _post_due, activate_subscription
+from saas_worker import _add_month_iso, _post_due, activate_subscription, run_due_category_posts
+from config_saas import SaasSettings
+from plans import get_plan
 
 
 class FakeDb:
@@ -10,10 +13,14 @@ class FakeDb:
         self.subscriptions = []
         self.users = []
         self.referral_ledger = []
+        self.automation_configs = []
+        self.posted_items = []
         self.inserts = []
         self.updates = []
 
     async def select(self, table, filters=None, **kwargs):
+        if not hasattr(self, table):
+            setattr(self, table, [])
         rows = getattr(self, table)
         filters = filters or {}
         matched = [
@@ -25,13 +32,17 @@ class FakeDb:
 
     async def insert(self, table, payload):
         self.inserts.append((table, payload))
+        if not hasattr(self, table):
+            setattr(self, table, [])
         rows = getattr(self, table)
-        row = {"id": f"{table}-1", **payload}
+        row = {"id": f"{table}-{len(rows) + 1}", **payload}
         rows.append(row)
         return row
 
     async def update(self, table, filters, payload):
         self.updates.append((table, filters, payload))
+        if not hasattr(self, table):
+            setattr(self, table, [])
         rows = getattr(self, table)
         updated = []
         for row in rows:
@@ -91,3 +102,95 @@ def test_format_expiry() -> None:
     assert _format_expiry("invalid") == ""
     assert _format_expiry("2026-06-23T15:00:00Z") == "23 Jun 2026"
     assert _format_expiry("2026-12-05T08:30:00+00:00") == "05 Dec 2026"
+
+
+@pytest.mark.asyncio
+async def test_run_due_category_posts_free_vs_paid() -> None:
+    db = FakeDb()
+
+    # User 1: Active Pro subscription
+    db.subscriptions.append({
+        "telegram_user_id": 111,
+        "plan_code": "pro",
+        "status": "active",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+    })
+    # Config for User 1: 3 channels connected, custom branding
+    db.automation_configs.append({
+        "id": "conf-111",
+        "telegram_user_id": 111,
+        "target_channel": "@chan1,@chan2,@chan3",
+        "category": "crypto",
+        "posts_per_day": 10,
+        "branding_text": "Custom Brand 111",
+        "enabled": True,
+        "last_posted_at": None,
+    })
+
+    # User 2: No active subscription (Free tier fallback)
+    # Config for User 2: 2 channels connected, custom branding (should be ignored/forced to free branding)
+    db.automation_configs.append({
+        "id": "conf-222",
+        "telegram_user_id": 222,
+        "target_channel": "@chan4,@chan5",
+        "category": "crypto",
+        "posts_per_day": 3,
+        "branding_text": "Custom Brand 222",
+        "enabled": True,
+        "last_posted_at": None,
+    })
+
+    db.posted_items = []
+
+    settings = SaasSettings(
+        platform_bot_token="token",
+        supabase_url="https://xyz.supabase.co",
+        supabase_service_role_key="key",
+        groq_api_key="groq",
+    )
+
+    poster = MagicMock()
+    poster.post = AsyncMock()
+
+    rewriter = MagicMock()
+    rewriter.rewrite_text = AsyncMock(return_value="Rewritten article news")
+
+    # Mock fetch_category_items to return a single item
+    from content_sources import ContentItem
+    mock_item = ContentItem(
+        title="Bitcoin hits new high",
+        summary="Bitcoin is trading at high price.",
+        url="https://coindesk.com/btc",
+        category="crypto",
+        fingerprint="btc-fingerprint",
+        image_url=None,
+    )
+
+    with patch("saas_worker.fetch_category_items", new_callable=AsyncMock) as mock_fetch:
+        mock_fetch.return_value = [mock_item]
+
+        await run_due_category_posts(settings, db, poster, rewriter, None)
+
+        # Verify poster.post calls
+        # User 1 has Pro plan: max_channels=3, so posts to all 3 channels, uses custom branding
+        # User 2 has Free plan: max_channels=1, so posts to only 1 channel (@chan4), uses forced Free branding
+
+        # Total post calls should be 4 (3 for User 1, 1 for User 2)
+        assert poster.post.call_count == 4
+
+        # Inspect calls
+        calls = poster.post.call_args_list
+        user1_calls = [c for c in calls if c[0][0] in ("@chan1", "@chan2", "@chan3")]
+        user2_calls = [c for c in calls if c[0][0] in ("@chan4", "@chan5")]
+
+        assert len(user1_calls) == 3
+        assert len(user2_calls) == 1
+        assert user2_calls[0][0][0] == "@chan4"  # Only the first channel
+
+        # Verify branding
+        # User 1 custom branding
+        assert "Custom Brand 111" in user1_calls[0][0][1]
+
+        # User 2 forced Free branding
+        assert "Powered by @Axoraopsbot" in user2_calls[0][0][1]
+        assert "Custom Brand 222" not in user2_calls[0][0][1]

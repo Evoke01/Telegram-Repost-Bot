@@ -12,6 +12,14 @@ class Plan:
 
 
 PLANS = {
+    "free": Plan(
+        code="free",
+        name="Free",
+        monthly_usd=0.0,
+        max_channels=1,
+        posts_per_day=3,
+        referral_commission_pct=0.0,
+    ),
     "basic": Plan(
         code="basic",
         name="Basic",

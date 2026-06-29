@@ -210,8 +210,12 @@ class ManagementBot:
 
             elif data.startswith("buy_"):
                 plan_code = data.split("_", 1)[1]
-                caption, reply_markup = await self._render_currency_select(plan_code)
+                caption, reply_markup = await self._render_currency_select(user_id, context, plan_code)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
+            elif data.startswith("pay_balance_"):
+                plan_code = data.removeprefix("pay_balance_")
+                await self._handle_pay_balance(query, user_id, plan_code, context)
 
             elif data.startswith("pay_"):
                 parts = data.split("_")
@@ -251,11 +255,8 @@ class ManagementBot:
 
             elif data == "change_posts":
                 cache = await self._get_cached_data(user_id, context)
-                if not self._has_active_sub(cache):
-                    await self._show_sub_required(query, "change post frequency", "settings")
-                    return
-                sub_data = cache["sub_data"]
-                plan = get_plan(sub_data.get("plan_code", "basic"))
+                has_sub = self._has_active_sub(cache)
+                plan = get_plan(cache["sub_data"].get("plan_code", "free") if has_sub else "free")
                 max_posts = plan.posts_per_day
                 context.user_data["state"] = "WAITING_POSTS_INPUT"
                 caption = (
@@ -270,9 +271,6 @@ class ManagementBot:
 
             elif data == "toggle_automation":
                 cache = await self._get_cached_data(user_id, context)
-                if not self._has_active_sub(cache):
-                    await self._show_sub_required(query, "toggle automation", "settings")
-                    return
                 current_enabled = cache["config_data"].get("enabled", True)
                 await self._upsert_config(user_id, {"enabled": not current_enabled})
                 context.user_data["cache"] = None
@@ -328,9 +326,9 @@ class ManagementBot:
             cache = await self._get_cached_data(user_id, context)
             config_data = cache["config_data"]
             has_sub = self._has_active_sub(cache)
-            plan_code = cache["sub_data"].get("plan_code", "basic") if has_sub else "basic"
+            plan_code = cache["sub_data"].get("plan_code", "free") if has_sub else "free"
             plan = get_plan(plan_code)
-            max_ch = plan.max_channels if has_sub else 1
+            max_ch = plan.max_channels
 
             target_channels = config_data.get("target_channel") or ""
             channels = [c.strip() for c in target_channels.split(",") if c.strip()]
@@ -549,16 +547,8 @@ class ManagementBot:
 
         elif state == "WAITING_POSTS_INPUT":
             cache = await self._get_cached_data(user_id, context)
-            if not self._has_active_sub(cache):
-                await self._send_input_error(
-                    update, context,
-                    f"{E['lock']} You need an active subscription to change post frequency.",
-                    "plans"
-                )
-                return
-
-            sub_data = cache["sub_data"]
-            plan_code = sub_data.get("plan_code", "basic")
+            has_sub = self._has_active_sub(cache)
+            plan_code = cache["sub_data"].get("plan_code", "free") if has_sub else "free"
             plan = get_plan(plan_code)
             max_posts = plan.posts_per_day
 
@@ -657,7 +647,7 @@ class ManagementBot:
         has_sub = self._has_active_sub(cache)
 
         if has_sub:
-            plan = get_plan(sub_data.get("plan_code", "basic"))
+            plan = get_plan(sub_data.get("plan_code", "free"))
             expiry_str = ""
             expires_at = sub_data.get("expires_at")
             if expires_at:
@@ -667,8 +657,9 @@ class ManagementBot:
             plan_str = f"{plan.name}{expiry_str}"
             max_ch = plan.max_channels
         else:
-            plan_str = "Free (Inactive)"
-            max_ch = 1
+            plan = get_plan("free")
+            plan_str = plan.name
+            max_ch = plan.max_channels
 
         target_channels = config_data.get("target_channel") or ""
         channels = [c.strip() for c in target_channels.split(",") if c.strip()]
@@ -713,9 +704,9 @@ class ManagementBot:
         has_sub = self._has_active_sub(cache)
         
         # Get active plan limits
-        plan_code = cache["sub_data"].get("plan_code", "basic") if has_sub else "basic"
+        plan_code = cache["sub_data"].get("plan_code", "free") if has_sub else "free"
         plan = get_plan(plan_code)
-        max_ch = plan.max_channels if has_sub else 1
+        max_ch = plan.max_channels
 
         target_channels = config_data.get("target_channel") or ""
         channels = [c.strip() for c in target_channels.split(",") if c.strip()]
@@ -801,10 +792,11 @@ class ManagementBot:
         has_sub = self._has_active_sub(cache)
 
         if has_sub:
-            plan = get_plan(cache["sub_data"].get("plan_code", "basic"))
+            plan = get_plan(cache["sub_data"].get("plan_code", "free"))
             plan_line = f"{E['active']} *{plan.name}* — active"
         else:
-            plan_line = f"{E['inactive']} No active plan"
+            plan = get_plan("free")
+            plan_line = f"{E['active']} *{plan.name}* (Default)"
 
         caption = (
             f"{E['wallet']} *Wallet*\n"
@@ -867,14 +859,28 @@ class ManagementBot:
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
-    async def _render_currency_select(self, plan_code: str) -> tuple[str, InlineKeyboardMarkup]:
+    async def _render_currency_select(self, user_id: int, context: ContextTypes.DEFAULT_TYPE, plan_code: str) -> tuple[str, InlineKeyboardMarkup]:
         plan = get_plan(plan_code)
+        cache = await self._get_cached_data(user_id, context)
+        user_data = cache["user_data"]
+        credit_usd = float(user_data.get("credit_usd") or 0.0)
+
         caption = (
             f"🛒 *Select Payment Currency*\n\n"
             f"Plan: *{plan.name}* (${plan.monthly_usd}/mo)\n\n"
             "Select your preferred cryptocurrency below to generate an invoice:"
         )
-        keyboard = [
+        keyboard = []
+        if credit_usd >= plan.monthly_usd:
+            keyboard.append([
+                InlineKeyboardButton(f"💳 Pay with Balance (${credit_usd:.2f})", callback_data=f"pay_balance_{plan_code}")
+            ])
+        else:
+            keyboard.append([
+                InlineKeyboardButton(f"💳 Pay with Balance (Need ${plan.monthly_usd:.2f}, got ${credit_usd:.2f})", callback_data="noop")
+            ])
+
+        keyboard.extend([
             [
                 InlineKeyboardButton("🪙 LTC (Litecoin)", callback_data=f"pay_{plan_code}_ltc"),
             ],
@@ -890,7 +896,7 @@ class ManagementBot:
             [
                 InlineKeyboardButton(f"{E['back']} Back to Plans", callback_data="plans")
             ]
-        ]
+        ])
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _handle_buy(self, user_id: int, plan_code: str, asset: str, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
@@ -1044,6 +1050,55 @@ class ManagementBot:
                 pass
             await query.answer(text="Payment not detected yet. Wait for confirmations.", show_alert=True)
 
+    async def _handle_pay_balance(self, query: Any, user_id: int, plan_code: str, context: ContextTypes.DEFAULT_TYPE) -> None:
+        cache = await self._get_cached_data(user_id, context, force=True)
+        user_data = cache["user_data"]
+        credit_usd = Decimal(str(user_data.get("credit_usd") or 0))
+        plan = get_plan(plan_code)
+        plan_price = Decimal(str(plan.monthly_usd))
+
+        if credit_usd < plan_price:
+            await query.answer(text="❌ Insufficient balance.", show_alert=True)
+            return
+
+        # Deduct balance
+        new_balance = credit_usd - plan_price
+        await self.db.update("users", {"telegram_user_id": user_id}, {"credit_usd": str(new_balance)})
+
+        # Create a paid invoice for record keeping
+        now = datetime.now(timezone.utc)
+        invoice = await self.db.insert(
+            "invoices",
+            {
+                "telegram_user_id": user_id,
+                "plan_code": plan.code,
+                "usd_amount": str(plan_price),
+                "credit_applied_usd": str(plan_price),
+                "crypto_asset": "BALANCE",
+                "crypto_amount": "0",
+                "wallet_address": "balance",
+                "status": "paid",
+                "expires_at": now.isoformat(),
+                "paid_at": now.isoformat(),
+            },
+        )
+
+        # Activate subscription
+        from saas_worker import activate_subscription
+        await activate_subscription(self.db, invoice)
+
+        # Clear cache so dashboard/wallet update
+        context.user_data["cache"] = None
+        await query.answer(text="Paid & activated!", show_alert=True)
+
+        caption = (
+            f"🎉 *Subscription Activated!*\n\n"
+            f"Thank you! Your plan *{plan.name}* has been successfully activated using your referral balance.\n\n"
+            f"Remaining Balance: *${new_balance:.2f}*"
+        )
+        keyboard = [[InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]]
+        await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+
     async def _render_referral(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         count = cache["ref_count"]
@@ -1084,14 +1139,20 @@ class ManagementBot:
         branding_text = config_data.get("branding_text", self.settings.default_branding_text)
         enabled = config_data.get("enabled", True)
 
-        if has_sub:
-            auto_str = f"{E['active']} Active" if enabled else f"{E['pause']} Paused"
+        target_channels = config_data.get("target_channel") or ""
+        channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+        category = config_data.get("category")
+        is_configured = len(channels) > 0 and bool(category)
+
+        if enabled:
+            if is_configured:
+                auto_str = f"{E['active']} Active"
+            else:
+                auto_str = f"{E['inactive']} Inactive (Setup pending)"
         else:
-            auto_str = f"{E['inactive']} Requires subscription"
+            auto_str = f"{E['pause']} Paused"
 
         branding_display = f"`{branding_text}`" if branding_text else "Not set"
-
-        sub_badge = f"{E['active']}" if has_sub else f"{E['lock']}"
 
         caption = (
             f"{E['settings']} *Settings*\n"
@@ -1104,12 +1165,12 @@ class ManagementBot:
 
         keyboard = [
             [
-                InlineKeyboardButton(f"{sub_badge} Branding", callback_data="change_branding"),
-                InlineKeyboardButton(f"{sub_badge} Posts/Day", callback_data="change_posts"),
+                InlineKeyboardButton(f"{E['lock']} Branding" if not has_sub else f"{E['active']} Branding", callback_data="change_branding"),
+                InlineKeyboardButton("Posts/Day", callback_data="change_posts"),
             ],
             [
                 InlineKeyboardButton(
-                    f"{E['pause']} Pause" if (enabled and has_sub) else f"{E['play']} Resume" if has_sub else f"{E['lock']} Automation",
+                    f"{E['pause']} Pause" if enabled else f"{E['play']} Resume",
                     callback_data="toggle_automation"
                 )
             ],

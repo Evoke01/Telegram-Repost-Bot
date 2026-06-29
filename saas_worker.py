@@ -216,18 +216,27 @@ async def run_due_category_posts(
     rewriter: MultiAIRewriter,
     image_intel: ImageIntel | None = None,
 ) -> None:
+    # Fetch active subscriptions to determine plan levels
     subscriptions = await db.select("subscriptions", {"status": "active"})
-    active_users = {row["telegram_user_id"] for row in subscriptions if _not_expired(row["expires_at"])}
-    if not active_users:
-        return
+    user_subs = {}
+    for sub in subscriptions:
+        if _not_expired(sub["expires_at"]):
+            user_subs[sub["telegram_user_id"]] = sub
 
     configs = await db.select("automation_configs", {"enabled": True})
     for config in configs:
-        if config["telegram_user_id"] not in active_users:
-            continue
+        user_id = config["telegram_user_id"]
+        sub = user_subs.get(user_id)
+        plan_code = sub["plan_code"] if sub else "free"
+        plan = get_plan(plan_code)
+
         if not config.get("target_channel") or not config.get("category"):
             continue
-        if not _post_due(config):
+
+        # Cap posts_per_day by plan limits
+        effective_posts_per_day = min(max(1, int(config.get("posts_per_day") or 3)), plan.posts_per_day)
+
+        if not _post_due(config, effective_posts_per_day):
             continue
         feeds = settings.category_feeds.get(config["category"], [])
         items = await fetch_category_items(config["category"], feeds, limit=10)
@@ -299,11 +308,18 @@ async def run_due_category_posts(
             if text.startswith("JUST IN:"):
                 text = "<b>JUST IN:</b> " + text[8:].strip()
 
-            branding = config.get("branding_text") or settings.default_branding_text
+            if plan_code == "free":
+                branding = "Powered by @Axoraopsbot"
+            else:
+                branding = config.get("branding_text") or settings.default_branding_text
+
             if branding and branding.lower() not in text.lower():
                 text = f"{text}\n\n<i>{branding}</i>"
                 
             channels = [c.strip() for c in config["target_channel"].split(",") if c.strip()]
+            # Limit target channels to plan limits
+            channels = channels[:plan.max_channels]
+
             posted_any_channel = False
             for channel in channels:
                 try:
@@ -367,8 +383,9 @@ def _not_expired(value: str) -> bool:
     return expires_at > datetime.now(timezone.utc)
 
 
-def _post_due(config: dict) -> bool:
-    posts_per_day = max(1, int(config.get("posts_per_day") or 1))
+def _post_due(config: dict, posts_per_day: int | None = None) -> bool:
+    if posts_per_day is None:
+        posts_per_day = max(1, int(config.get("posts_per_day") or 1))
     last_posted_at = config.get("last_posted_at")
     if not last_posted_at:
         return True
