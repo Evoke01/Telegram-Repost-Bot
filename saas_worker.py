@@ -304,9 +304,12 @@ async def run_due_category_posts(
                 except Exception:
                     logger.exception("Failed to download or analyze image, falling back")
 
-            # Apply bold formatting to the prefix
+            # Apply bold formatting + premium emoji to the prefix
+            _alert_emoji = '<tg-emoji emoji-id="5447644880824181073">⚡</tg-emoji>'
             if text.startswith("JUST IN:"):
-                text = "<b>JUST IN:</b> " + text[8:].strip()
+                text = f"{_alert_emoji} <b>JUST IN:</b> " + text[8:].strip()
+            elif text.startswith("BREAKING:"):
+                text = f"{_alert_emoji} <b>BREAKING:</b> " + text[9:].strip()
 
             if plan_code == "free":
                 branding = "Powered by @Axoraopsbot"
