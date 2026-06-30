@@ -737,6 +737,37 @@ class ManagementBot:
             cat_str = _cat_label(configs[0].get("category"))
         else:
             cat_str = "Multiple"
+            
+        # Determine Onboarding State
+        missing_category = False
+        for c in configs:
+            if not c.get("category"):
+                missing_category = True
+                break
+                
+        if len(configs) == 0:
+            onboarding_widget = (
+                f"\n\n👇 *Getting Started (1/3)* 👇\n"
+                f"You don't have any channels connected yet!\n"
+                f"Tap *📢 My Channels* below to add your first channel."
+            )
+        elif missing_category:
+            onboarding_widget = (
+                f"\n\n👇 *Getting Started (2/3)* 👇\n"
+                f"Channel connected! Now tell Axora what content to post.\n"
+                f"Tap *📢 My Channels* ➔ select your channel ➔ tap *📂 Category*."
+            )
+        elif not has_sub:
+            onboarding_widget = (
+                f"\n\n👇 *Getting Started (3/3)* 👇\n"
+                f"Your channel is ready! To activate 24/7 automation and unlock premium AI features, upgrade your plan.\n"
+                f"Tap *📊 Plans* below to subscribe."
+            )
+        else:
+            onboarding_widget = (
+                f"\n\n🟢 *All Systems Go!*\n"
+                f"Your automation is running smoothly."
+            )
 
         caption = (
             f"🚀 *Welcome to Axora Dashboard*\n\n"
@@ -746,22 +777,23 @@ class ManagementBot:
             f"📊 Plan: {plan_str}\n"
             f"📢 Channels: {ch_str}\n"
             f"📂 Category: {cat_str}"
+            f"{onboarding_widget}"
         )
 
         keyboard = [
             [
-                InlineKeyboardButton("📢 My Channels", callback_data="channels"),
+                InlineKeyboardButton("📢 My Channels (Setup & Manage)", callback_data="channels"),
             ],
             [
-                InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
-                InlineKeyboardButton("📊 Plans", callback_data="plans"),
+                InlineKeyboardButton("💰 Wallet (Balance & Ref)", callback_data="wallet"),
+                InlineKeyboardButton("📊 Plans (Upgrade)", callback_data="plans"),
             ],
             [
-                InlineKeyboardButton("🔗 Referral", callback_data="referral"),
-                InlineKeyboardButton("❓ Help", callback_data="help"),
+                InlineKeyboardButton("🔗 Referral (Earn $$)", callback_data="referral"),
+                InlineKeyboardButton("❓ Help (Guide)", callback_data="help"),
             ],
             [
-                InlineKeyboardButton("🎫 Promo Code", callback_data="claim_promo"),
+                InlineKeyboardButton("🎫 Claim Promo Code", callback_data="claim_promo"),
             ]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -781,8 +813,12 @@ class ManagementBot:
         ch_lines = []
         for i, config in enumerate(configs, 1):
             ch = config.get("target_channel")
-            cat = _cat_label(config.get("category"))
-            status = f"{E['active']} On" if config.get("enabled", True) else f"{E['pause']} Paused"
+            raw_cat = config.get("category")
+            cat = _cat_label(raw_cat) if raw_cat else "⚠️ Missing Category"
+            if not raw_cat:
+                status = "🟡 Setup Pending"
+            else:
+                status = f"{E['active']} On" if config.get("enabled", True) else f"{E['pause']} Paused"
             ch_lines.append(f"{i}. `{ch}` \n    └ {cat} | {status}")
             
         if not ch_lines:
@@ -1235,7 +1271,7 @@ class ManagementBot:
             if is_configured:
                 auto_str = f"{E['active']} Active"
             else:
-                auto_str = f"{E['inactive']} Inactive (Select category)"
+                auto_str = f"🟡 Pending Setup"
         else:
             auto_str = f"{E['pause']} Paused"
 
@@ -1243,39 +1279,49 @@ class ManagementBot:
         branding_display = f"`{branding_plain}`" if branding_plain and branding_plain.lower() not in ("none", "empty") else "Not set"
         source_str = f"{E['active']} On" if show_source else f"{E['inactive']} Off"
         source_toggle_label = f"🔗 Source Link: {source_str}"
+        
+        warning_block = ""
+        if not is_configured:
+            warning_block = (
+                f"\n⚠️ *Action Required* ⚠️\n"
+                f"You must set a Category before automation can begin. "
+                f"Tap the Category button below to pick what kind of content to post.\n"
+                f"{E['separator']}\n"
+            )
 
         caption = (
             f"⚙️ *Settings for {target_chan}*\n"
             f"{E['separator']}\n\n"
-            f"{E['category']} Category: *{_cat_label(category) if category else 'Not set'}*\n"
+            f"{E['category']} Category: *{_cat_label(category) if category else '⚠️ NOT SET'}*\n"
             f"{E['arrow']} Posts/day: *{posts_per_day}*\n"
             f"{E['arrow']} Branding: {branding_display}\n"
             f"{E['arrow']} Source Button: *{source_str}*\n"
             f"{E['arrow']} Automation: {auto_str}\n\n"
             f"{E['separator']}"
+            f"{warning_block}"
         )
 
-        branding_label = f"{E['lock']} Branding (Paid)" if not has_sub else f"{E['active']} Branding"
+        branding_label = f"{E['lock']} Custom Branding" if not has_sub else f"📝 Change Branding"
 
         keyboard = [
             [
-                InlineKeyboardButton(f"{E['category']} Category", callback_data="categories"),
+                InlineKeyboardButton(f"{E['category']} Select Category", callback_data="categories"),
             ],
             [
                 InlineKeyboardButton(branding_label, callback_data="change_branding"),
-                InlineKeyboardButton("Posts/Day", callback_data="change_posts"),
+                InlineKeyboardButton("⏱ Posts/Day", callback_data="change_posts"),
             ],
             [
                 InlineKeyboardButton(source_toggle_label, callback_data="toggle_source"),
             ],
             [
                 InlineKeyboardButton(
-                    f"{E['pause']} Pause" if enabled else f"{E['play']} Resume",
+                    f"{E['pause']} Pause Automation" if enabled else f"{E['play']} Resume Automation",
                     callback_data="toggle_automation"
                 ),
-                InlineKeyboardButton(f"{E['remove']} Remove", callback_data=f"remove_chan_{target_chan}")
+                InlineKeyboardButton(f"{E['remove']} Disconnect", callback_data=f"remove_chan_{target_chan}")
             ],
-            [InlineKeyboardButton(f"{E['back']} Channels", callback_data="channels")]
+            [InlineKeyboardButton(f"{E['back']} Back to Channels", callback_data="channels")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
