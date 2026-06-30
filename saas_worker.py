@@ -2,9 +2,10 @@ import asyncio
 import calendar
 from datetime import datetime, timedelta, timezone
 
-from bot_poster import BotPoster
+from bot_poster import BotPoster, ALERT_EMOJI
 from config_saas import SaasSettings
 from content_sources import ContentItem, fetch_category_items
+from custom_scrapers import fetch_fragment_sales, fetch_scammer_gg_reports
 from logger import logger
 from payments import (
     fetch_ltc_address_transactions,
@@ -15,7 +16,7 @@ from payments import (
     find_matching_usdt_trc20_payment,
 )
 from plans import get_plan
-from rewriter import GroqRewriter, enforce_just_in_prefix
+from rewriter import GroqRewriter, enforce_just_in_prefix, clean_gaps
 from supabase_client import SupabaseRestClient
 
 
@@ -29,7 +30,34 @@ async def payment_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
 
 
 from image_intel import ImageIntel, ImageAnalysis
-from rewriter import MultiAIRewriter, enforce_just_in_prefix
+from rewriter import MultiAIRewriter, enforce_just_in_prefix, clean_gaps
+
+def format_post_text(text: str) -> str:
+    if not text:
+        return ""
+        
+    allowed_prefixes = ("JUST IN:", "BREAKING:", "UPDATE:", "ALERT:", "MARKET ALERT:")
+    lines = text.splitlines()
+    
+    if len(lines) > 1:
+        first_line = lines[0]
+        upper_first = first_line.upper()
+        for prefix in allowed_prefixes:
+            if upper_first.startswith(prefix):
+                # Bold the entire first line (headline)
+                lines[0] = f"{ALERT_EMOJI} <b>{first_line}</b>"
+                return "\n".join(lines)
+                
+    # Fallback/Single line formatting
+    upper_text = text.upper()
+    for prefix in allowed_prefixes:
+        if upper_text.startswith(prefix):
+            prefix_len = len(prefix)
+            rest = text[prefix_len:].strip()
+            # E.g. "⚡ <b>JUST IN:</b> rest of text"
+            return f"{ALERT_EMOJI} <b>{prefix}</b> {rest}"
+            
+    return text
 
 async def post_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
     poster = BotPoster(settings.platform_bot_token)
@@ -38,6 +66,8 @@ async def post_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
         groq_model=settings.groq_model,
         mistral_api_key=settings.mistral_api_key,
         mistral_model=settings.mistral_model,
+        nvidia_api_key=settings.nvidia_api_key,
+        nvidia_model=settings.nvidia_model,
         gemini_api_key=settings.google_ai_api_key,
         gemini_model=settings.gemini_model,
     )
@@ -224,11 +254,18 @@ async def run_due_category_posts(
             user_subs[sub["telegram_user_id"]] = sub
 
     configs = await db.select("automation_configs", {"enabled": True})
+    user_configs_count = {}
+    
     for config in configs:
         user_id = config["telegram_user_id"]
         sub = user_subs.get(user_id)
         plan_code = sub["plan_code"] if sub else "free"
         plan = get_plan(plan_code)
+
+        count = user_configs_count.get(user_id, 0)
+        if count >= plan.max_channels:
+            continue
+        user_configs_count[user_id] = count + 1
 
         if not config.get("target_channel") or not config.get("category"):
             continue
@@ -239,7 +276,7 @@ async def run_due_category_posts(
         if not _post_due(config, effective_posts_per_day):
             continue
         feeds = settings.category_feeds.get(config["category"], [])
-        items = await fetch_category_items(config["category"], feeds, limit=10)
+        items = await _fetch_items_for_category(config["category"], feeds, limit=15)
         
         posted_item = None
         for item in items:
@@ -304,17 +341,16 @@ async def run_due_category_posts(
                 except Exception:
                     logger.exception("Failed to download or analyze image, falling back")
 
-            # Apply bold formatting + premium emoji to the prefix
-            _alert_emoji = '<tg-emoji emoji-id="5447644880824181073">⚡</tg-emoji>'
-            if text.startswith("JUST IN:"):
-                text = f"{_alert_emoji} <b>JUST IN:</b> " + text[8:].strip()
-            elif text.startswith("BREAKING:"):
-                text = f"{_alert_emoji} <b>BREAKING:</b> " + text[9:].strip()
+            text = format_post_text(text)
 
             if plan_code == "free":
                 branding = "Powered by @Axoraopsbot"
             else:
-                branding = config.get("branding_text") or settings.default_branding_text
+                branding_config = (config.get("branding_text") or "").strip()
+                if branding_config.lower() in ("none", "empty"):
+                    branding = ""
+                else:
+                    branding = branding_config or settings.default_branding_text
 
             if branding and branding.lower() not in text.lower():
                 # If branding already contains HTML (premium emojis, bold, italic) render it raw;
@@ -323,6 +359,9 @@ async def run_due_category_posts(
                     text = f"{text}\n\n{branding}"
                 else:
                     text = f"{text}\n\n<i>{branding}</i>"
+
+            # Normalize all spacing gaps
+            text = clean_gaps(text)
                 
             show_source = config.get("show_source", True)
             source_url_for_post = item.url if show_source else None
@@ -359,6 +398,43 @@ async def run_due_category_posts(
                 {"id": config["id"]},
                 {"last_posted_at": datetime.now(timezone.utc).isoformat()},
             )
+
+
+async def _fetch_items_for_category(
+    category: str,
+    feed_urls: list[str],
+    limit: int = 15,
+) -> list[ContentItem]:
+    """
+    Fetch content for a category from RSS feeds PLUS any custom scrapers
+    registered for that category (Fragment.com, scammer.gg).
+    """
+    items = await fetch_category_items(category, feed_urls, limit=limit)
+
+    if category == "fragment":
+        try:
+            scraped = await fetch_fragment_sales(
+                category=category,
+                min_ton=500.0,   # ≈ $2,500+ at current TON prices
+                limit=5,
+            )
+            # Prepend scraped items so they get priority (most newsworthy)
+            items = scraped + items
+        except Exception:
+            logger.exception("Fragment custom scraper error — falling back to RSS only")
+
+    elif category == "ogusers":
+        try:
+            scraped = await fetch_scammer_gg_reports(
+                category=category,
+                min_usd=10_000.0,  # Only post when scam exceeds $10k
+                limit=5,
+            )
+            items = scraped + items
+        except Exception:
+            logger.exception("scammer.gg custom scraper error — falling back to RSS only")
+
+    return items[:limit]
 
 
 async def first_unposted_item(

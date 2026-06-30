@@ -34,7 +34,7 @@ def test_normalize_ai_output_decodes_unicode_escapes() -> None:
 
 
 def test_enforce_just_in_prefix_normalizes_existing_prefixes() -> None:
-    assert enforce_just_in_prefix("BREAKING: Bitcoin moves") == "JUST IN: Bitcoin moves"
+    assert enforce_just_in_prefix("BREAKING: Bitcoin moves") == "BREAKING: Bitcoin moves"
     assert enforce_just_in_prefix("JUST IN: Ethereum moves") == "JUST IN: Ethereum moves"
     assert enforce_just_in_prefix("Market update") == "JUST IN: Market update"
 
@@ -44,7 +44,7 @@ def test_get_system_prompt_category_aware() -> None:
     
     # Test fallback
     default_prompt = get_system_prompt(None)
-    assert "You are a professional news channel editor" in default_prompt
+    assert "You are a professional news editor" in default_prompt
     
     # Test crypto definition
     crypto_prompt = get_system_prompt("crypto")

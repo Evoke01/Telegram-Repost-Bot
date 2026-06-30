@@ -3,9 +3,8 @@ import sys
 from config_saas import load_saas_settings
 from supabase_client import SupabaseRestClient
 from rewriter import GroqRewriter
-from saas_worker import fetch_category_items, build_post_text
-
-ALERT_EMOJI = '<tg-emoji emoji-id="5447644880824181073">⚡</tg-emoji>'
+from saas_worker import fetch_category_items, build_post_text, format_post_text, clean_gaps
+from bot_poster import ALERT_EMOJI
 
 async def main():
     print("Loading settings...")
@@ -20,18 +19,33 @@ async def main():
         
     target_config = None
     for config in configs:
-        if config.get("target_channel") and config.get("category"):
+        if config.get("target_channel") == "@fineclaimed":
             target_config = config
             break
-            
     if not target_config:
-        print("❌ No config has both a channel and a category set. Please configure this in the bot first.")
+        for config in configs:
+            if "@fineclaimed" in (config.get("target_channel") or ""):
+                target_config = config
+                break
+    if not target_config:
+        for config in configs:
+            if config.get("category"):
+                target_config = config.copy()
+                target_config["target_channel"] = "@fineclaimed"
+                break
+
+    if not target_config:
+        print("❌ No config has a category set. Please configure this in the bot first.")
         return
         
     user_id = target_config["telegram_user_id"]
-    channel = target_config["target_channel"]
+    channel = "@fineclaimed" # Force target channel to @fineclaimed as requested by user
     category = target_config["category"]
-    branding = target_config.get("branding_text") or settings.default_branding_text
+    branding_config = (target_config.get("branding_text") or "").strip()
+    if branding_config.lower() in ("none", "empty"):
+        branding = ""
+    else:
+        branding = branding_config or settings.default_branding_text
     
     print(f"Found active configuration:")
     print(f"  · User ID:        {user_id}")
@@ -62,11 +76,7 @@ async def main():
         print(f"❌ AI Rewriter failed: {exc}")
         return
 
-    # ── Apply premium emoji + bold prefix (same as saas_worker) ──
-    if text.startswith("JUST IN:"):
-        text = f"{ALERT_EMOJI} <b>JUST IN:</b> " + text[8:].strip()
-    elif text.startswith("BREAKING:"):
-        text = f"{ALERT_EMOJI} <b>BREAKING:</b> " + text[9:].strip()
+    text = format_post_text(text)
 
     # ── Apply branding (same as saas_worker) ──
     if branding and branding.lower() not in text.lower():
@@ -74,6 +84,9 @@ async def main():
             text = f"{text}\n\n{branding}"
         else:
             text = f"{text}\n\n<i>{branding}</i>"
+
+    # Normalize spacing gaps
+    text = clean_gaps(text)
 
     print("AI Rewriting complete. Caption preview:")
     print("="*60)
@@ -119,7 +132,9 @@ async def main():
             else:
                 print(f"❌ Telegram API returned error: {resp.status_code} - {resp.text}")
     except Exception as exc:
-        print(f"❌ Telegram posting failed: {exc}")
+        import traceback
+        print("❌ Telegram posting failed:")
+        traceback.print_exc()
 
 if __name__ == "__main__":
     # Force UTF-8 output

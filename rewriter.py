@@ -1,7 +1,7 @@
 """
 Multi-AI rewriter with cascading failover.
 
-Groq (primary) → Mistral (fallback #1) → Gemini (fallback #2)
+Groq (primary) → Mistral (fallback #1) → NVIDIA NIM (fallback #2) → Gemini (fallback #3)
 Includes provider health tracking and automatic recovery.
 """
 
@@ -9,45 +9,37 @@ import asyncio
 import re
 from typing import Any
 
-from ai_providers import AIProvider, GroqProvider, MistralProvider, GeminiProvider
+from ai_providers import AIProvider, GroqProvider, MistralProvider, GeminiProvider, NvidiaProvider
 from logger import logger
 
 
 SYSTEM_PROMPT = """
-You are a professional news channel editor for a crypto/finance/tech Telegram channel.
+You are a professional news editor for a Telegram channel.
 
-Your job:
-1. Rewrite the given post in professional, engaging breaking-news English
-2. Keep ALL factual information: numbers, names, dates, events
-3. Remove ANY promotional content, sponsor mentions, affiliate links, "follow us", "join our channel", brand plugs
-4. Do NOT add anything that was not in the original
-5. Keep it concise: same length or shorter than original
-6. Start every rewritten post with exactly: JUST IN:
-7. Do not use emojis
-8. Do not start with "Here is" or "Rewritten:"; output the post directly
+Your job is to rewrite the input post into a professional, engaging breaking-news post with three parts: a headline, a main body, and a short conclusion/takeaway.
+
+OUTPUT TEMPLATE (YOU MUST USE THIS EXACT FORMAT):
+[PREFIX]: [Punchy, short headline summarizing the main news]
+
+[A single concise body paragraph explaining the main details]
+
+[A single short, impactful concluding sentence or takeaway, optionally followed by an engagement question if relevant]
+
+RULES:
+1. You MUST generate exactly three parts separated by exactly one blank line:
+   - Part 1: Headline starting with a prefix in all caps, such as: 'JUST IN:', 'BREAKING:', 'UPDATE:', 'ALERT:', or 'MARKET ALERT:'. Choose the one that best fits the nature of the news.
+   - Part 2: Main body paragraph (extremely concise, 2-3 sentences max).
+   - Part 3: Conclusion/takeaway sentence (1 sentence summarizing the implication or final status).
+2. Separate each part with exactly one blank line.
+3. Keep the entire post extremely concise and short.
+4. Keep ALL key factual information (numbers, names, dates, events).
+5. Remove all promotional content, sponsor mentions, links, and social media calls-to-action.
+6. Do NOT use emojis.
+7. Output only the rewritten post directly. Do not include introductory text like "Here is the rewritten post:".
+8. Engagement Question (Optional): If the news is controversial, opinion-eliciting, or highly engaging, you may add a short question at the end of your conclusion to encourage readers to discuss/comment. If the news is dry or straightforward, do not add a question.
 9. If the post is pure promotion with no real news, respond with exactly: SKIP
-
-Examples:
-
-Input:
-BREAKING: Bitcoin hits $100K!!!
-
-The world's largest crypto just crossed the 6-figure mark for the first time ever. Historic moment for crypto.
-
-Join our channel @cryptonews for more updates!
-Use code CRYPTO10 for 10% off on CryptoExchange
-
-Output:
-JUST IN: Bitcoin crosses $100,000 for the first time in history
-
-The world's largest cryptocurrency has hit a new all-time high, breaching the six-figure milestone: a landmark moment for the entire crypto industry.
-
-Input:
-Ethereum upgrade scheduled for next month. The new update will reduce gas fees by 30% according to devs.
-
-Output:
-JUST IN: Ethereum's upcoming upgrade, set for next month, is expected to cut gas fees by 30%, according to the development team.
 """.strip()
+
 
 UNICODE_ESCAPE_RE = re.compile(r"\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}")
 
@@ -66,7 +58,6 @@ def get_system_prompt(category: str | None = None) -> str:
         "gaming": "video games, gaming industry news, esports, game releases, gaming hardware, or major gaming company announcements",
     }
 
-    
     definition = category_definitions.get(category)
     if not definition:
         return SYSTEM_PROMPT
@@ -74,17 +65,28 @@ def get_system_prompt(category: str | None = None) -> str:
     return f"""
 You are a professional news editor for a {category.upper()} Telegram channel.
 
-Your job:
-1. Rewrite the given post in professional, engaging breaking-news English
-2. Keep ALL factual information: numbers, names, dates, events
-3. Remove ANY promotional content, sponsor mentions, affiliate links, "follow us", "join our channel", brand plugs
-4. Do NOT add anything that was not in the original
-5. Keep it concise: same length or shorter than original
-6. Start every rewritten post with exactly: JUST IN:
-7. Do not use emojis
-8. Do not start with "Here is" or "Rewritten:"; output the post directly
-9. If the post is pure promotion with no real news, respond with exactly: SKIP
-10. IMPORTANT: The selected channel category is {category.upper()}. The news item MUST be directly relevant to {definition}. If the news is about other unrelated topics (for example, if the category is crypto, but the news is about general politics or traditional housing/non-crypto business), you MUST respond with exactly: SKIP.
+Your job is to rewrite the input post into a professional, engaging breaking-news post with three parts: a headline, a main body, and a short conclusion/takeaway.
+
+OUTPUT TEMPLATE (YOU MUST USE THIS EXACT FORMAT):
+[PREFIX]: [Punchy, short headline summarizing the main news]
+
+[A single concise body paragraph explaining the main details]
+
+[A single short, impactful concluding sentence or takeaway, optionally followed by an engagement question if relevant]
+
+RULES:
+1. You MUST generate exactly three parts separated by exactly one blank line:
+   - Part 1: Headline starting with a prefix in all caps, such as: 'JUST IN:', 'BREAKING:', 'UPDATE:', 'ALERT:', or 'MARKET ALERT:'. Choose the one that best fits the nature of the news.
+   - Part 2: Main body paragraph (extremely concise, 2-3 sentences max).
+   - Part 3: Conclusion/takeaway sentence (1 sentence summarizing the implication or final status).
+2. Separate each part with exactly one blank line.
+3. Keep the entire post extremely concise and short.
+4. Keep ALL key factual information (numbers, names, dates, events).
+5. Remove all promotional content, sponsor mentions, links, and social media calls-to-action.
+6. Do NOT use emojis.
+7. Output only the rewritten post directly. Do not include introductory text like "Here is the rewritten post:".
+8. Engagement Question (Optional): If the news is controversial, opinion-eliciting, or highly engaging, you may add a short question at the end of your conclusion to encourage readers to discuss/comment. If the news is dry or straightforward, do not add a question.
+9. The news item MUST be directly relevant to {definition}. If the news is about other unrelated topics (for example, if the category is crypto, but the news is about general politics or traditional housing/non-crypto business), you MUST respond with exactly: SKIP.
 """.strip()
 
 
@@ -103,6 +105,8 @@ class MultiAIRewriter:
         groq_model: str = "llama-3.1-8b-instant",
         mistral_api_key: str | None = None,
         mistral_model: str = "mistral-small-latest",
+        nvidia_api_key: str | None = None,
+        nvidia_model: str = "meta/llama-3.1-8b-instruct",
         gemini_api_key: str | None = None,
         gemini_model: str = "gemini-2.0-flash",
         retries_per_provider: int = 2,
@@ -117,6 +121,8 @@ class MultiAIRewriter:
         ]
         if mistral_api_key:
             self.providers.append(MistralProvider(mistral_api_key, mistral_model))
+        if nvidia_api_key:
+            self.providers.append(NvidiaProvider(nvidia_api_key, nvidia_model))
         if gemini_api_key:
             self.providers.append(GeminiProvider(gemini_api_key, gemini_model))
 
@@ -186,16 +192,37 @@ def normalize_ai_output(text: str) -> str:
     return UNICODE_ESCAPE_RE.sub(replace_escape, text or "").strip()
 
 
+def clean_gaps(text: str) -> str:
+    # Split, strip right to remove hidden spaces on empty lines, filter and rebuild
+    lines = [line.rstrip() for line in (text or "").splitlines()]
+    joined = "\n".join(lines)
+    # Replace any sequence of 3 or more consecutive newlines with exactly 2 newlines
+    normalized = re.sub(r'\n{3,}', '\n\n', joined)
+    return normalized.strip()
+
+
 def enforce_just_in_prefix(text: str) -> str:
     cleaned = (text or "").strip()
     if not cleaned:
         return ""
 
-    prefixes = ("JUST IN:", "BREAKING:", "UPDATE:")
+    allowed_prefixes = ("JUST IN:", "BREAKING:", "UPDATE:", "ALERT:", "MARKET ALERT:")
     upper = cleaned.upper()
-    for prefix in prefixes:
+    
+    # Check if it already starts with one of the allowed prefixes
+    for prefix in allowed_prefixes:
         if upper.startswith(prefix):
-            cleaned = cleaned[len(prefix):].lstrip()
-            break
+            # It already has a valid prefix, normalize casing and keep it
+            rest = cleaned[len(prefix):].lstrip()
+            # Run clean_gaps to normalize spacing
+            return clean_gaps(f"{prefix} {rest}")
 
-    return f"JUST IN: {cleaned}"
+    # Normalize alternate/legacy prefixes
+    other_prefixes = ("BREAKING NEWS:", "NEWS:", "INFO:", "ANNOUNCEMENT:")
+    for prefix in other_prefixes:
+        if upper.startswith(prefix):
+            rest = cleaned[len(prefix):].lstrip()
+            return clean_gaps(f"JUST IN: {rest}")
+
+    # Fallback to prepending "JUST IN:"
+    return clean_gaps(f"JUST IN: {cleaned}")

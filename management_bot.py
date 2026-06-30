@@ -1,6 +1,7 @@
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 import asyncio
+import re
 from typing import Any
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
@@ -60,6 +61,14 @@ def _format_expiry(value: str) -> str:
         return dt.strftime("%d %b %Y")
     except Exception:
         return ""
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_html(text: str) -> str:
+    """Remove HTML tags so text is safe to embed in a Markdown caption."""
+    return _HTML_TAG_RE.sub("", text or "").strip()
 
 
 # Human-readable display names for category codes
@@ -187,26 +196,32 @@ class ManagementBot:
 
             elif data.startswith("remove_chan_"):
                 target_chan = data.removeprefix("remove_chan_")
-                cache = await self._get_cached_data(user_id, context)
-                target_channels = cache["config_data"].get("target_channel") or ""
-                channels = [c.strip() for c in target_channels.split(",") if c.strip()]
-                if target_chan in channels:
-                    channels.remove(target_chan)
-                new_val = ",".join(channels) if channels else None
-                await self._upsert_config(user_id, {"target_channel": new_val})
+                await self.db.delete("automation_configs", {"telegram_user_id": user_id, "target_channel": target_chan})
                 context.user_data["cache"] = None
                 caption, reply_markup = await self._render_channels(user_id, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
+            elif data.startswith("manage_chan_"):
+                target_chan = data.removeprefix("manage_chan_")
+                context.user_data["manage_channel"] = target_chan
+                caption, reply_markup = await self._render_channel_settings(user_id, target_chan, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
             elif data == "categories":
-                caption, reply_markup = await self._render_categories(user_id, context)
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
+                caption, reply_markup = await self._render_categories(user_id, target_chan, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data.startswith("cat_"):
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
                 category = data.split("_", 1)[1]
-                await self._upsert_config(user_id, {"category": category})
+                await self._upsert_config(user_id, target_chan, {"category": category})
                 context.user_data["cache"] = None
-                caption, reply_markup = await self._render_categories(user_id, context)
+                caption, reply_markup = await self._render_categories(user_id, target_chan, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data == "wallet":
@@ -253,56 +268,75 @@ class ManagementBot:
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data == "settings":
-                caption, reply_markup = await self._render_settings(user_id, context)
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
+                caption, reply_markup = await self._render_channel_settings(user_id, target_chan, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data == "change_branding":
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
                 cache = await self._get_cached_data(user_id, context)
                 if not self._has_active_sub(cache):
                     await self._show_sub_required(query, "change branding", "settings")
                     return
                 context.user_data["state"] = "WAITING_BRANDING_INPUT"
                 caption = (
-                    f"◈ *Change Branding*\n\n"
+                    f"◈ *Change Branding for {target_chan}*\n\n"
                     "Send your custom branding text. This appears at the bottom of all automated posts.\n\n"
                     f"{E['arrow']} Example: `Follow @MyChannel`\n"
                     f"{E['arrow']} Send `none` to disable branding."
                 )
                 keyboard = [
-                    [InlineKeyboardButton(f"{E['back']} Settings", callback_data="settings")]
+                    [InlineKeyboardButton(f"{E['back']} Channel Settings", callback_data="settings")]
                 ]
                 await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
             elif data == "change_posts":
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
                 cache = await self._get_cached_data(user_id, context)
                 has_sub = self._has_active_sub(cache)
                 plan = get_plan(cache["sub_data"].get("plan_code", "free") if has_sub else "free")
                 max_posts = plan.posts_per_day
                 context.user_data["state"] = "WAITING_POSTS_INPUT"
                 caption = (
-                    f"◈ *Posts Per Day*\n\n"
+                    f"◈ *Posts Per Day for {target_chan}*\n\n"
                     f"Your plan allows up to *{max_posts}* posts/day.\n"
                     f"Send a number between *1* and *{max_posts}*."
                 )
                 keyboard = [
-                    [InlineKeyboardButton(f"{E['back']} Settings", callback_data="settings")]
+                    [InlineKeyboardButton(f"{E['back']} Channel Settings", callback_data="settings")]
                 ]
                 await query.edit_message_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
             elif data == "toggle_automation":
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
                 cache = await self._get_cached_data(user_id, context)
-                current_enabled = cache["config_data"].get("enabled", True)
-                await self._upsert_config(user_id, {"enabled": not current_enabled})
+                configs = cache["configs"]
+                conf = next((c for c in configs if c.get("target_channel") == target_chan), {})
+                current_enabled = conf.get("enabled", True)
+                await self._upsert_config(user_id, target_chan, {"enabled": not current_enabled})
                 context.user_data["cache"] = None
-                caption, reply_markup = await self._render_settings(user_id, context)
+                caption, reply_markup = await self._render_channel_settings(user_id, target_chan, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data == "toggle_source":
+                target_chan = context.user_data.get("manage_channel")
+                if not target_chan:
+                    return
                 cache = await self._get_cached_data(user_id, context)
-                current_source = cache["config_data"].get("show_source", True)
-                await self._upsert_config(user_id, {"show_source": not current_source})
+                configs = cache["configs"]
+                conf = next((c for c in configs if c.get("target_channel") == target_chan), {})
+                current_source = conf.get("show_source", True)
+                await self._upsert_config(user_id, target_chan, {"show_source": not current_source})
                 context.user_data["cache"] = None
-                caption, reply_markup = await self._render_settings(user_id, context)
+                caption, reply_markup = await self._render_channel_settings(user_id, target_chan, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
             elif data == "help" or data.startswith("help_"):
@@ -352,14 +386,13 @@ class ManagementBot:
 
         if state == "WAITING_CHANNEL_INPUT":
             cache = await self._get_cached_data(user_id, context)
-            config_data = cache["config_data"]
+            configs = cache["configs"]
             has_sub = self._has_active_sub(cache)
             plan_code = cache["sub_data"].get("plan_code", "free") if has_sub else "free"
             plan = get_plan(plan_code)
             max_ch = plan.max_channels
 
-            target_channels = config_data.get("target_channel") or ""
-            channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+            channels = [c.get("target_channel") for c in configs]
 
             if len(channels) >= max_ch:
                 await self._send_input_error(
@@ -422,9 +455,7 @@ class ManagementBot:
                 )
                 return
 
-            channels.append(text)
-            new_val = ",".join(channels)
-            await self._upsert_config(user_id, {"target_channel": new_val})
+            await self._upsert_config(user_id, text, {})
             context.user_data["cache"] = None
 
             if menu_msg_id:
@@ -553,15 +584,18 @@ class ManagementBot:
             await update.message.reply_text(f"Redeemed promo code! Granted {days} days of {plan_code.upper()} plan.")
 
         elif state == "WAITING_BRANDING_INPUT":
+            target_chan = context.user_data.get("manage_channel")
+            if not target_chan:
+                return
             # Use text_html to preserve premium emojis (<tg-emoji>) and bold/italic formatting
-            raw_text = text  # plain text for none/empty check
+            raw_text = text.strip()  # plain text for none/empty check
             html_text = (update.message.text_html or "").strip()
-            branding_val = "" if raw_text.lower() in ("none", "empty") else html_text
-            await self._upsert_config(user_id, {"branding_text": branding_val})
+            branding_val = "none" if raw_text.lower() in ("none", "empty") else html_text
+            await self._upsert_config(user_id, target_chan, {"branding_text": branding_val})
             context.user_data["cache"] = None
 
             if menu_msg_id:
-                caption, reply_markup = await self._render_settings(user_id, context)
+                caption, reply_markup = await self._render_channel_settings(user_id, target_chan, context)
                 caption = f"{E['check']} *Branding updated!*\n\n{caption}"
                 try:
                     await context.bot.edit_message_caption(
@@ -595,11 +629,14 @@ class ManagementBot:
                 )
                 return
 
-            await self._upsert_config(user_id, {"posts_per_day": posts_val})
+            target_chan = context.user_data.get("manage_channel")
+            if not target_chan:
+                return
+            await self._upsert_config(user_id, target_chan, {"posts_per_day": posts_val})
             context.user_data["cache"] = None
 
             if menu_msg_id:
-                caption, reply_markup = await self._render_settings(user_id, context)
+                caption, reply_markup = await self._render_channel_settings(user_id, target_chan, context)
                 caption = f"{E['check']} *Posts per day → {posts_val}*\n\n{caption}"
                 try:
                     await context.bot.edit_message_caption(
@@ -645,7 +682,7 @@ class ManagementBot:
             if timestamp and (now - timestamp).total_seconds() < 10:
                 return cache
 
-        user_data, config_data, sub_data, (ref_count, ref_earned) = await asyncio.gather(
+        user_data, configs, sub_data, (ref_count, ref_earned) = await asyncio.gather(
             self._get_user_data(user_id),
             self._get_config_data(user_id),
             self._get_active_subscription(user_id),
@@ -653,7 +690,7 @@ class ManagementBot:
         )
         cache = {
             "user_data": user_data,
-            "config_data": config_data,
+            "configs": configs,
             "sub_data": sub_data,
             "ref_count": ref_count,
             "ref_earned": ref_earned,
@@ -667,7 +704,7 @@ class ManagementBot:
     async def _render_dashboard(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
         user_data = cache["user_data"]
-        config_data = cache["config_data"]
+        configs = cache["configs"]
         sub_data = cache["sub_data"]
 
         try:
@@ -692,12 +729,14 @@ class ManagementBot:
             plan_str = plan.name
             max_ch = plan.max_channels
 
-        target_channels = config_data.get("target_channel") or ""
-        channels = [c.strip() for c in target_channels.split(",") if c.strip()]
-        ch_str = f"{len(channels)}/{max_ch} connected"
+        ch_str = f"{len(configs)}/{max_ch} connected"
 
-        category = config_data.get("category")
-        cat_str = _cat_label(category)
+        if len(configs) == 0:
+            cat_str = "Not set"
+        elif len(configs) == 1:
+            cat_str = _cat_label(configs[0].get("category"))
+        else:
+            cat_str = "Multiple"
 
         caption = (
             f"🚀 *Welcome to Axora Dashboard*\n\n"
@@ -712,7 +751,6 @@ class ManagementBot:
         keyboard = [
             [
                 InlineKeyboardButton("📢 My Channels", callback_data="channels"),
-                InlineKeyboardButton("📂 Categories", callback_data="categories"),
             ],
             [
                 InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
@@ -720,18 +758,16 @@ class ManagementBot:
             ],
             [
                 InlineKeyboardButton("🔗 Referral", callback_data="referral"),
-                InlineKeyboardButton("⚙️ Settings", callback_data="settings"),
+                InlineKeyboardButton("❓ Help", callback_data="help"),
             ],
             [
                 InlineKeyboardButton("🎫 Promo Code", callback_data="claim_promo"),
-                InlineKeyboardButton("❓ Help", callback_data="help"),
             ]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_channels(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
-        config_data = cache["config_data"]
         has_sub = self._has_active_sub(cache)
         
         # Get active plan limits
@@ -739,16 +775,20 @@ class ManagementBot:
         plan = get_plan(plan_code)
         max_ch = plan.max_channels
 
-        target_channels = config_data.get("target_channel") or ""
-        channels = [c.strip() for c in target_channels.split(",") if c.strip()]
+        configs = cache["configs"]
+        channels = [c.get("target_channel") for c in configs]
 
         ch_lines = []
-        for i, ch in enumerate(channels, 1):
-            ch_lines.append(f"{i}. `{ch}`")
+        for i, config in enumerate(configs, 1):
+            ch = config.get("target_channel")
+            cat = _cat_label(config.get("category"))
+            status = f"{E['active']} On" if config.get("enabled", True) else f"{E['pause']} Paused"
+            ch_lines.append(f"{i}. `{ch}` \n    └ {cat} | {status}")
+            
         if not ch_lines:
             ch_lines.append("No channels connected.")
 
-        status = f"{E['active']} Active" if channels else f"{E['inactive']} Not connected"
+        status_overall = f"{E['active']} Active" if channels else f"{E['inactive']} Not connected"
 
         sub_note = ""
         if not has_sub:
@@ -760,7 +800,7 @@ class ManagementBot:
         caption = (
             f"{E['channel']} *Channels ({len(channels)}/{max_ch})*\n"
             f"{E['separator']}\n\n"
-            f"Status: {status}\n\n"
+            f"Status: {status_overall}\n\n"
             f"*Connected Channels*:\n" + "\n".join(ch_lines) + "\n"
             f"{sub_note}\n"
             f"{E['arrow']} Add bot as admin to channel ➔ tap Add Channel ➔ send @username\n\n"
@@ -768,9 +808,9 @@ class ManagementBot:
         )
 
         buttons = []
-        # Disconnect buttons for each channel
+        # Manage buttons for each channel
         for ch in channels:
-            buttons.append([InlineKeyboardButton(f"{E['remove']} Disconnect {ch}", callback_data=f"remove_chan_{ch}")])
+            buttons.append([InlineKeyboardButton(f"⚙️ Manage {ch}", callback_data=f"manage_chan_{ch}")])
 
         # Add Channel button if under limit
         if len(channels) < max_ch:
@@ -782,18 +822,19 @@ class ManagementBot:
 
         return caption, InlineKeyboardMarkup(buttons)
 
-    async def _render_categories(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+    async def _render_categories(self, user_id: int, target_chan: str, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
-        config_data = cache["config_data"]
-        current_category = config_data.get("category")
+        configs = cache["configs"]
+        conf = next((c for c in configs if c.get("target_channel") == target_chan), {})
+        current_category = conf.get("category")
 
         cat_str = _cat_label(current_category) if current_category else "Not set"
 
         caption = (
-            f"{E['category']} *Categories*\n"
+            f"{E['category']} *Category for {target_chan}*\n"
             f"{E['separator']}\n\n"
             f"Current: *{cat_str}*\n\n"
-            f"Select what content your channel receives:\n\n"
+            f"Select what content this channel receives:\n\n"
             f"{E['separator']}"
         )
 
@@ -817,7 +858,7 @@ class ManagementBot:
                 row = []
         if row:
             keyboard.append(row)
-        keyboard.append([InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")])
+        keyboard.append([InlineKeyboardButton(f"{E['back']} Channel Settings", callback_data="settings")])
 
         return caption, InlineKeyboardMarkup(keyboard)
 
@@ -1176,46 +1217,50 @@ class ManagementBot:
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
-    async def _render_settings(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+    async def _render_channel_settings(self, user_id: int, target_chan: str, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
         cache = await self._get_cached_data(user_id, context)
-        config_data = cache["config_data"]
+        configs = cache["configs"]
+        conf = next((c for c in configs if c.get("target_channel") == target_chan), {})
         has_sub = self._has_active_sub(cache)
 
-        posts_per_day = config_data.get("posts_per_day", self.settings.default_posts_per_day)
-        branding_text = config_data.get("branding_text", self.settings.default_branding_text)
-        enabled = config_data.get("enabled", True)
-        show_source = config_data.get("show_source", True)
-
-        target_channels = config_data.get("target_channel") or ""
-        channels = [c.strip() for c in target_channels.split(",") if c.strip()]
-        category = config_data.get("category")
-        is_configured = len(channels) > 0 and bool(category)
+        posts_per_day = conf.get("posts_per_day", self.settings.default_posts_per_day)
+        branding_text = conf.get("branding_text", self.settings.default_branding_text)
+        enabled = conf.get("enabled", True)
+        show_source = conf.get("show_source", True)
+        category = conf.get("category")
+        
+        is_configured = bool(category)
 
         if enabled:
             if is_configured:
                 auto_str = f"{E['active']} Active"
             else:
-                auto_str = f"{E['inactive']} Inactive (Setup pending)"
+                auto_str = f"{E['inactive']} Inactive (Select category)"
         else:
             auto_str = f"{E['pause']} Paused"
 
-        branding_display = f"`{branding_text}`" if branding_text else "Not set"
+        branding_plain = _strip_html(branding_text)
+        branding_display = f"`{branding_plain}`" if branding_plain and branding_plain.lower() not in ("none", "empty") else "Not set"
         source_str = f"{E['active']} On" if show_source else f"{E['inactive']} Off"
         source_toggle_label = f"🔗 Source Link: {source_str}"
 
         caption = (
-            f"{E['settings']} *Settings*\n"
+            f"⚙️ *Settings for {target_chan}*\n"
             f"{E['separator']}\n\n"
-            f"{E['arrow']}  Posts/day: *{posts_per_day}*\n"
-            f"{E['arrow']}  Branding: {branding_display}\n"
-            f"{E['arrow']}  Source Button: *{source_str}*\n"
-            f"{E['arrow']}  Automation: {auto_str}\n\n"
+            f"{E['category']} Category: *{_cat_label(category) if category else 'Not set'}*\n"
+            f"{E['arrow']} Posts/day: *{posts_per_day}*\n"
+            f"{E['arrow']} Branding: {branding_display}\n"
+            f"{E['arrow']} Source Button: *{source_str}*\n"
+            f"{E['arrow']} Automation: {auto_str}\n\n"
             f"{E['separator']}"
         )
 
         branding_label = f"{E['lock']} Branding (Paid)" if not has_sub else f"{E['active']} Branding"
 
         keyboard = [
+            [
+                InlineKeyboardButton(f"{E['category']} Category", callback_data="categories"),
+            ],
             [
                 InlineKeyboardButton(branding_label, callback_data="change_branding"),
                 InlineKeyboardButton("Posts/Day", callback_data="change_posts"),
@@ -1227,9 +1272,10 @@ class ManagementBot:
                 InlineKeyboardButton(
                     f"{E['pause']} Pause" if enabled else f"{E['play']} Resume",
                     callback_data="toggle_automation"
-                )
+                ),
+                InlineKeyboardButton(f"{E['remove']} Remove", callback_data=f"remove_chan_{target_chan}")
             ],
-            [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
+            [InlineKeyboardButton(f"{E['back']} Channels", callback_data="channels")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
@@ -1326,9 +1372,9 @@ class ManagementBot:
         rows = await self.db.select("users", {"telegram_user_id": user_id}, limit=1)
         return rows[0] if rows else {}
 
-    async def _get_config_data(self, user_id: int) -> dict[str, Any]:
-        rows = await self.db.select("automation_configs", {"telegram_user_id": user_id}, limit=1)
-        return rows[0] if rows else {}
+    async def _get_config_data(self, user_id: int) -> list[dict[str, Any]]:
+        rows = await self.db.select("automation_configs", {"telegram_user_id": user_id})
+        return rows
 
     async def _get_active_subscription(self, user_id: int) -> dict[str, Any]:
         rows = await self.db.select(
@@ -1375,10 +1421,10 @@ class ManagementBot:
             "telegram_user_id",
         )
 
-    async def _upsert_config(self, telegram_user_id: int, patch: dict[str, Any]) -> None:
+    async def _upsert_config(self, telegram_user_id: int, target_channel: str, patch: dict[str, Any]) -> None:
         existing = await self.db.select(
             "automation_configs",
-            {"telegram_user_id": telegram_user_id},
+            {"telegram_user_id": telegram_user_id, "target_channel": target_channel},
             limit=1,
         )
         if existing:
@@ -1390,6 +1436,7 @@ class ManagementBot:
         else:
             payload = {
                 "telegram_user_id": telegram_user_id,
+                "target_channel": target_channel,
                 "posts_per_day": self.settings.default_posts_per_day,
                 "branding_text": self.settings.default_branding_text,
                 "updated_at": datetime.now(timezone.utc).isoformat(),

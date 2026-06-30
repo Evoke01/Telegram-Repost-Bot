@@ -10,7 +10,7 @@ create table if not exists users (
 
 create table if not exists automation_configs (
     id uuid primary key default gen_random_uuid(),
-    telegram_user_id bigint unique not null references users(telegram_user_id) on delete cascade,
+    telegram_user_id bigint not null references users(telegram_user_id) on delete cascade,
     target_channel text,
     category text,
     posts_per_day integer not null default 3,
@@ -88,3 +88,7 @@ create index if not exists posted_items_user_fingerprint_idx on posted_items(tel
 -- Run these once in your Supabase SQL editor if you already have an existing deployment:
 --
 -- ALTER TABLE automation_configs ADD COLUMN IF NOT EXISTS show_source boolean NOT NULL DEFAULT true;
+--
+-- -- Migration for multi-channel per config:
+-- ALTER TABLE automation_configs DROP CONSTRAINT IF EXISTS automation_configs_telegram_user_id_key;
+-- ALTER TABLE automation_configs ADD CONSTRAINT automation_configs_user_channel_key UNIQUE(telegram_user_id, target_channel);

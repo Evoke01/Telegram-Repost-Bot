@@ -13,39 +13,56 @@ DEFAULT_CATEGORY_FEEDS = {
     "crypto": [
         "https://www.coindesk.com/arc/outboundfeeds/rss/",
         "https://cointelegraph.com/rss",
+        "https://www.theblock.co/rss.xml",
+        "https://decrypt.co/feed",
     ],
     "tech": [
+        "https://techcrunch.com/feed/",
         "https://www.theverge.com/rss/index.xml",
+        "https://www.wired.com/feed/rss",
         "https://feeds.arstechnica.com/arstechnica/index",
     ],
     "ai": [
         "https://venturebeat.com/category/ai/feed/",
+        "https://techcrunch.com/feed/",
         "https://www.technologyreview.com/feed/",
     ],
     "finance": [
-        "https://www.investing.com/rss/news.rss",
+        "https://www.theblock.co/rss.xml",
+        "https://decrypt.co/feed",
+        "https://www.coindesk.com/arc/outboundfeeds/rss/",
         "https://www.marketwatch.com/rss/topstories",
     ],
     "hacking": [
         "https://feeds.feedburner.com/TheHackersNews",
         "https://www.bleepingcomputer.com/feed/",
         "https://krebsonsecurity.com/feed/",
+        "https://www.databreaches.net/feed/",
     ],
     "fragment": [
-        # TON ecosystem / Telegram assets — AI filters for Fragment-specific content
-        "https://cointelegraph.com/tags/ton/rss",
-        "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        # TON ecosystem / Telegram digital assets — AI filters for Fragment-specific content
         "https://cointelegraph.com/rss",
+        "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        "https://www.theblock.co/rss.xml",
+        "https://decrypt.co/feed",
     ],
     "ogusers": [
-        # Cybercrime / account trading news — AI filters for OGUsers-relevant content
+        # Cybercrime / social media account trading — AI filters for OGUsers-relevant content
         "https://www.bleepingcomputer.com/feed/",
         "https://krebsonsecurity.com/feed/",
         "https://www.databreaches.net/feed/",
+        "https://feeds.feedburner.com/TheHackersNews",
     ],
     "gaming": [
         "https://feeds.ign.com/ign/all",
         "https://kotaku.com/rss",
+        "https://www.pcgamer.com/rss/",
+    ],
+    "twitter": [
+        # X/Twitter specific news — AI filters for Twitter/X-relevant content
+        "https://techcrunch.com/feed/",
+        "https://www.wired.com/feed/rss",
+        "https://feeds.arstechnica.com/arstechnica/index",
     ],
 }
 
@@ -100,6 +117,8 @@ class SaasSettings:
     google_ai_api_key: str | None = None
     groq_model: str = "llama-3.1-8b-instant"
     mistral_model: str = "mistral-small-latest"
+    nvidia_api_key: str | None = None
+    nvidia_model: str = "meta/llama-3.1-8b-instruct"
     gemini_model: str = "gemini-2.0-flash"
     ai_quality_threshold: int = 5
     enable_image_intel: bool = True
@@ -127,6 +146,8 @@ def load_saas_settings() -> SaasSettings:
         google_ai_api_key=os.getenv("GOOGLE_AI_API_KEY", "").strip() or None,
         groq_model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip() or "llama-3.1-8b-instant",
         mistral_model=os.getenv("MISTRAL_MODEL", "mistral-small-latest").strip() or "mistral-small-latest",
+        nvidia_api_key=os.getenv("NVIDIA_API_KEY", "").strip() or None,
+        nvidia_model=os.getenv("NVIDIA_MODEL", "meta/llama-3.1-8b-instruct").strip() or "meta/llama-3.1-8b-instruct",
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash",
         ai_quality_threshold=_int_env("AI_QUALITY_THRESHOLD", 5),
         enable_image_intel=os.getenv("ENABLE_IMAGE_INTEL", "true").strip().lower() in ("true", "1", "yes"),

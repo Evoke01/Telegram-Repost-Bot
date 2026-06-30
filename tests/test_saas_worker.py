@@ -194,3 +194,66 @@ async def test_run_due_category_posts_free_vs_paid() -> None:
         # User 2 forced Free branding
         assert "Powered by @Axoraopsbot" in user2_calls[0][0][1]
         assert "Custom Brand 222" not in user2_calls[0][0][1]
+
+
+@pytest.mark.asyncio
+async def test_run_due_category_posts_none_branding() -> None:
+    db = FakeDb()
+
+    # User 1: Active Pro subscription, branding_text set to 'none'
+    db.subscriptions.append({
+        "telegram_user_id": 111,
+        "plan_code": "pro",
+        "status": "active",
+        "expires_at": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+    })
+    db.automation_configs.append({
+        "id": "conf-111",
+        "telegram_user_id": 111,
+        "target_channel": "@chan1",
+        "category": "crypto",
+        "posts_per_day": 10,
+        "branding_text": "none",
+        "enabled": True,
+        "last_posted_at": None,
+    })
+
+    db.posted_items = []
+
+    settings = SaasSettings(
+        platform_bot_token="token",
+        supabase_url="https://xyz.supabase.co",
+        supabase_service_role_key="key",
+        groq_api_key="groq",
+        default_branding_text="Platform Default Brand",
+    )
+
+    poster = MagicMock()
+    poster.post = AsyncMock()
+
+    rewriter = MagicMock()
+    rewriter.rewrite_text = AsyncMock(return_value="Rewritten article news")
+
+    from content_sources import ContentItem
+    mock_item = ContentItem(
+        title="Bitcoin hits new high",
+        summary="Bitcoin is trading at high price.",
+        url="https://coindesk.com/btc",
+        category="crypto",
+        fingerprint="btc-fingerprint",
+        image_url=None,
+    )
+
+    with patch("saas_worker.fetch_category_items", new_callable=AsyncMock) as mock_fetch:
+        mock_fetch.return_value = [mock_item]
+
+        await run_due_category_posts(settings, db, poster, rewriter, None)
+
+        assert poster.post.call_count == 1
+        post_text = poster.post.call_args[0][1]
+        
+        # Verify no branding is appended (neither default nor none)
+        assert "Platform Default Brand" not in post_text
+        assert "none" not in post_text
+        assert post_text.endswith("Rewritten article news")
+

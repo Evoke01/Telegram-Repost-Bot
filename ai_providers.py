@@ -1,7 +1,7 @@
 """
 Multi-AI provider abstraction layer.
 
-Supports Groq, Mistral, and Google Gemini with unified interface
+Supports Groq, Mistral, Google Gemini, and NVIDIA NIM with unified interface
 and automatic health tracking per provider.
 """
 
@@ -177,5 +177,60 @@ class GeminiProvider(AIProvider):
             return (content or "").strip()
         except Exception:
             logger.exception("Gemini provider failed")
+            self.health.record_failure()
+            return None
+
+
+# ─── NVIDIA NIM Provider ──────────────────────────────────────
+
+class NvidiaProvider(AIProvider):
+    """
+    NVIDIA NIM API provider (OpenAI-compatible).
+    Uses https://integrate.api.nvidia.com/v1 as base URL.
+    Supports models like meta/llama-3.1-8b-instruct, nvidia/llama-3.1-nemotron-70b-instruct.
+    """
+    name = "nvidia"
+    BASE_URL = "https://integrate.api.nvidia.com/v1"
+
+    def __init__(self, api_key: str, model: str = "meta/llama-3.1-8b-instruct") -> None:
+        self.model = model
+        self.api_key = api_key
+        self.health = ProviderHealth()
+
+    async def rewrite(
+        self,
+        text: str,
+        system_prompt: str,
+        temperature: float = 0.4,
+        max_tokens: int = 900,
+    ) -> str | None:
+        try:
+            import httpx
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            }
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": text},
+                ],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    f"{self.BASE_URL}/chat/completions",
+                    json=payload,
+                    headers=headers,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                content = data["choices"][0]["message"]["content"]
+                self.health.record_success()
+                return (content or "").strip()
+        except Exception:
+            logger.exception("NVIDIA NIM provider failed")
             self.health.record_failure()
             return None

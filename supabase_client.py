@@ -74,6 +74,18 @@ class SupabaseRestClient:
             extra_headers={"Prefer": "return=representation"},
         )
 
+    async def delete(
+        self,
+        table: str,
+        filters: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        return await self._request(
+            "DELETE",
+            table,
+            params={key: _filter_value(value) for key, value in filters.items()},
+            extra_headers={"Prefer": "return=representation"},
+        )
+
     async def _request(
         self,
         method: str,
