@@ -371,23 +371,35 @@ async def run_due_category_posts(
             # Limit target channels to plan limits
             channels = channels[:plan.max_channels]
 
-            # ── Image branding: download image and overlay watermark ──
-            branded_bytes = None
-            if image_url_to_post and branding:
+            # ── Image branding: download raw image once if Pro ──
+            raw_image_bytes = None
+            branding_config = (config.get("branding_text") or "").strip()
+            wants_watermark = plan_code != "free" and branding_config.lower() not in ("none", "empty")
+            
+            if image_url_to_post and wants_watermark:
                 try:
                     async with httpx.AsyncClient(timeout=15) as dl_client:
                         img_resp = await dl_client.get(image_url_to_post)
                         if img_resp.status_code < 400:
-                            import re
-                            clean_branding = re.sub(r"<[^>]*>", "", branding).strip()
-                            if clean_branding:
-                                branded_bytes = brand_image_bytes(img_resp.content, clean_branding)
+                            raw_image_bytes = img_resp.content
                 except Exception:
-                    logger.warning("Image branding failed, falling back to raw URL")
-                    branded_bytes = None
+                    logger.warning("Image download for branding failed")
+                    raw_image_bytes = None
 
             posted_any_channel = False
             for channel in channels:
+                branded_bytes = None
+                if raw_image_bytes:
+                    try:
+                        import re
+                        # Clean channel name for watermark (e.g. '@fineclaimed')
+                        clean_channel = re.sub(r"<[^>]*>", "", channel).strip()
+                        if clean_channel:
+                            branded_bytes = brand_image_bytes(raw_image_bytes, clean_channel)
+                    except Exception:
+                        logger.warning(f"Image branding failed for channel {channel}")
+                        branded_bytes = None
+
                 try:
                     if branded_bytes:
                         await poster.post(channel, text, image_bytes=branded_bytes, source_url=source_url_for_post)

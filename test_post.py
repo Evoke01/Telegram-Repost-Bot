@@ -108,17 +108,18 @@ async def main():
 
         base_url = f"https://api.telegram.org/bot{settings.platform_bot_token}"
 
-        if item.image_url and branding:
+        wants_watermark = branding.lower() not in ("none", "empty")
+        if item.image_url and wants_watermark:
             # Download image and apply watermark
             print(f"  Downloading image for branding...")
             async with httpx.AsyncClient(timeout=15) as client:
                 img_resp = await client.get(item.image_url)
             if img_resp.status_code < 400:
                 import re
-                clean_branding = re.sub(r"<[^>]*>", "", branding).strip()
-                print(f"  Applying watermark: '{clean_branding}'...")
-                if clean_branding:
-                    branded = brand_image_bytes(img_resp.content, clean_branding)
+                clean_channel = re.sub(r"<[^>]*>", "", channel).strip()
+                print(f"  Applying watermark: '{clean_channel}'...")
+                if clean_channel:
+                    branded = brand_image_bytes(img_resp.content, clean_channel)
                 else:
                     branded = img_resp.content
                 print(f"  Branded image size: {len(branded):,} bytes")
