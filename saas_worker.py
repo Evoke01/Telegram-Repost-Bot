@@ -378,7 +378,10 @@ async def run_due_category_posts(
                     async with httpx.AsyncClient(timeout=15) as dl_client:
                         img_resp = await dl_client.get(image_url_to_post)
                         if img_resp.status_code < 400:
-                            branded_bytes = brand_image_bytes(img_resp.content, branding)
+                            import re
+                            clean_branding = re.sub(r"<[^>]*>", "", branding).strip()
+                            if clean_branding:
+                                branded_bytes = brand_image_bytes(img_resp.content, clean_branding)
                 except Exception:
                     logger.warning("Image branding failed, falling back to raw URL")
                     branded_bytes = None

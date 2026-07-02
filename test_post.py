@@ -93,10 +93,11 @@ async def main():
     print(text)
     print("="*60)
         
-    print("\nPosting to Telegram via direct HTTP API...")
+    print("\nPosting to Telegram via direct HTTP API (with image branding)...")
     try:
         import httpx
         import json
+        from image_brand import brand_image_bytes
 
         # ── Build inline source button (same as bot_poster) ──
         reply_markup = json.dumps({
@@ -106,7 +107,45 @@ async def main():
         })
 
         base_url = f"https://api.telegram.org/bot{settings.platform_bot_token}"
-        if item.image_url:
+
+        if item.image_url and branding:
+            # Download image and apply watermark
+            print(f"  Downloading image for branding...")
+            async with httpx.AsyncClient(timeout=15) as client:
+                img_resp = await client.get(item.image_url)
+            if img_resp.status_code < 400:
+                import re
+                clean_branding = re.sub(r"<[^>]*>", "", branding).strip()
+                print(f"  Applying watermark: '{clean_branding}'...")
+                if clean_branding:
+                    branded = brand_image_bytes(img_resp.content, clean_branding)
+                else:
+                    branded = img_resp.content
+                print(f"  Branded image size: {len(branded):,} bytes")
+
+                url = f"{base_url}/sendPhoto"
+                files = {"photo": ("news.jpg", branded, "image/jpeg")}
+                data = {
+                    "chat_id": channel,
+                    "caption": text,
+                    "parse_mode": "HTML",
+                    "reply_markup": reply_markup,
+                }
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    resp = await client.post(url, data=data, files=files)
+            else:
+                print(f"  ⚠ Image download failed ({img_resp.status_code}), falling back to URL")
+                url = f"{base_url}/sendPhoto"
+                payload = {
+                    "chat_id": channel,
+                    "photo": item.image_url,
+                    "caption": text,
+                    "parse_mode": "HTML",
+                    "reply_markup": reply_markup,
+                }
+                async with httpx.AsyncClient(timeout=30.0) as client:
+                    resp = await client.post(url, json=payload)
+        elif item.image_url:
             url = f"{base_url}/sendPhoto"
             payload = {
                 "chat_id": channel,
@@ -115,6 +154,8 @@ async def main():
                 "parse_mode": "HTML",
                 "reply_markup": reply_markup,
             }
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, json=payload)
         else:
             url = f"{base_url}/sendMessage"
             payload = {
@@ -124,13 +165,13 @@ async def main():
                 "disable_web_page_preview": True,
                 "reply_markup": reply_markup,
             }
-            
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code == 200:
-                print("✅ Success! Post delivered to your channel.")
-            else:
-                print(f"❌ Telegram API returned error: {resp.status_code} - {resp.text}")
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(url, json=payload)
+
+        if resp.status_code == 200:
+            print("✅ Success! Branded post delivered to your channel.")
+        else:
+            print(f"❌ Telegram API returned error: {resp.status_code} - {resp.text}")
     except Exception as exc:
         import traceback
         print("❌ Telegram posting failed:")
