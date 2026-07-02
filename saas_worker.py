@@ -3,6 +3,7 @@ import calendar
 from datetime import datetime, timedelta, timezone
 
 from bot_poster import BotPoster, ALERT_EMOJI
+from image_brand import brand_image_bytes
 from config_saas import SaasSettings
 from content_sources import ContentItem, fetch_category_items
 from custom_scrapers import fetch_fragment_sales, fetch_scammer_gg_reports
@@ -370,10 +371,25 @@ async def run_due_category_posts(
             # Limit target channels to plan limits
             channels = channels[:plan.max_channels]
 
+            # ── Image branding: download image and overlay watermark ──
+            branded_bytes = None
+            if image_url_to_post and branding:
+                try:
+                    async with httpx.AsyncClient(timeout=15) as dl_client:
+                        img_resp = await dl_client.get(image_url_to_post)
+                        if img_resp.status_code < 400:
+                            branded_bytes = brand_image_bytes(img_resp.content, branding)
+                except Exception:
+                    logger.warning("Image branding failed, falling back to raw URL")
+                    branded_bytes = None
+
             posted_any_channel = False
             for channel in channels:
                 try:
-                    await poster.post(channel, text, image_url=image_url_to_post, source_url=source_url_for_post)
+                    if branded_bytes:
+                        await poster.post(channel, text, image_bytes=branded_bytes, source_url=source_url_for_post)
+                    else:
+                        await poster.post(channel, text, image_url=image_url_to_post, source_url=source_url_for_post)
                     posted_any_channel = True
                 except Exception:
                     logger.exception(f"Failed to post to channel {channel}")

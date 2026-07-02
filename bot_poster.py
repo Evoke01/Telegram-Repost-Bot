@@ -1,5 +1,6 @@
+import io
 import re
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputFile
 
 
 MAX_MESSAGE = 4096
@@ -22,12 +23,25 @@ class BotPoster:
         target_channel: str,
         text: str,
         image_url: str | None = None,
+        image_bytes: bytes | None = None,
         source_url: str | None = None,
     ) -> None:
         reply_markup = None
         if source_url:
             keyboard = [[InlineKeyboardButton("📰 Read Full Article", url=source_url)]]
             reply_markup = InlineKeyboardMarkup(keyboard)
+
+        if image_bytes:
+            # Post branded image from raw bytes
+            photo = InputFile(io.BytesIO(image_bytes), filename="news.jpg")
+            await self.bot.send_photo(
+                chat_id=target_channel,
+                photo=photo,
+                caption=_limit(text, MAX_CAPTION),
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+            return
 
         if image_url:
             await self.bot.send_photo(
@@ -46,6 +60,7 @@ class BotPoster:
             parse_mode="HTML",
             reply_markup=reply_markup,
         )
+
 
 
 def _limit(text: str, limit: int) -> str:
