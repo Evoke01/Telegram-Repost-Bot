@@ -228,6 +228,10 @@ class ManagementBot:
                 caption, reply_markup = await self._render_wallet(user_id, context)
                 await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
 
+            elif data == "purchase_history":
+                caption, reply_markup = await self._render_purchase_history(user_id, context)
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+
             elif data == "claim_promo":
                 context.user_data["state"] = "WAITING_PROMO_INPUT"
                 caption = (
@@ -924,7 +928,48 @@ class ManagementBot:
         keyboard = [
             [InlineKeyboardButton(f"{E['crown']} Subscribe", callback_data="plans")],
             [InlineKeyboardButton("🎫 Claim Promo Code", callback_data="claim_promo")],
+            [InlineKeyboardButton("📜 Purchase History", callback_data="purchase_history")],
             [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
+        ]
+        return caption, InlineKeyboardMarkup(keyboard)
+
+    async def _render_purchase_history(self, user_id: int, context: ContextTypes.DEFAULT_TYPE) -> tuple[str, InlineKeyboardMarkup]:
+        try:
+            invoices = await self.db.select(
+                "invoices",
+                {"telegram_user_id": user_id},
+                order="created_at.desc",
+                limit=5
+            )
+        except Exception:
+            invoices = []
+
+        if not invoices:
+            caption = (
+                "📜 *Purchase History*\n"
+                f"{E['separator']}\n\n"
+                "You have no past purchases."
+            )
+        else:
+            lines = []
+            for inv in invoices:
+                plan = inv.get('plan_code', 'unknown').capitalize()
+                amt = float(inv.get('usd_amount', 0))
+                status = inv.get('status', 'unknown').upper()
+                asset = inv.get('crypto_asset', 'LTC')
+                dt = inv.get('created_at', '')[:10]
+                icon = "✅" if status == "PAID" else ("⏳" if status == "PENDING" else "❌")
+                lines.append(f"{icon} *{plan}* - ${amt:g} ({asset}) - {dt}\n    └ Status: {status}")
+            
+            caption = (
+                "📜 *Purchase History (Last 5)*\n"
+                f"{E['separator']}\n\n"
+                + "\n\n".join(lines) +
+                f"\n\n{E['separator']}"
+            )
+        
+        keyboard = [
+            [InlineKeyboardButton(f"{E['back']} Wallet", callback_data="wallet")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
 
@@ -1326,6 +1371,8 @@ class ManagementBot:
         return caption, InlineKeyboardMarkup(keyboard)
 
     async def _render_help(self, user_id: int, context: ContextTypes.DEFAULT_TYPE, page_idx: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+        basic_plan = get_plan("basic")
+        pro_plan = get_plan("pro")
         pages = [
             # Page 0: Quick Start
             (
@@ -1371,15 +1418,15 @@ class ManagementBot:
                 f"💳 *Axora Help: Billing & Referrals* (4/4)\n"
                 f"{E['separator']}\n\n"
                 f"*Subscriptions:*\n"
-                f"• *Basic* ($9/mo): 1 Channel, 3 posts/day.\n"
-                f"• *Pro* ($19/mo): 3 Channels, 10 posts/day, custom branding.\n\n"
+                f"• *Basic* (${basic_plan.monthly_usd:g}/mo): {basic_plan.max_channels} Channel, {basic_plan.posts_per_day} posts/day.\n"
+                f"• *Pro* (${pro_plan.monthly_usd:g}/mo): {pro_plan.max_channels} Channels, {pro_plan.posts_per_day} posts/day, custom branding.\n\n"
                 f"*Payment Flow:*\n"
                 f"1️⃣ Go to *Plans* ➔ Choose Basic/Pro ➔ Select LTC, TON, or USDT.\n"
                 f"2️⃣ Send the exact crypto amount to the generated invoice wallet.\n"
                 f"3️⃣ Tap *Check Payment*. Subscriptions activate within minutes.\n\n"
                 f"*Promo Codes & Referrals:*\n"
                 f"• *Promo Codes*: Redeem via Wallet ➔ Claim Promo to get free/extended days.\n"
-                f"• *Referrals*: Share your link from the *Referral* tab. Earn *20%* (Basic) or *25%* (Pro) commission on all purchases made by your referrals!\n\n"
+                f"• *Referrals*: Share your link from the *Referral* tab. Earn *{basic_plan.referral_commission_pct:g}%* (Basic) or *{pro_plan.referral_commission_pct:g}%* (Pro) commission on all purchases made by your referrals!\n\n"
                 f"{E['separator']}"
             )
         ]
