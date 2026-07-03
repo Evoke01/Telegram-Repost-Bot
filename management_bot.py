@@ -799,7 +799,7 @@ class ManagementBot:
 
         keyboard = [
             [
-                InlineKeyboardButton("📢 Channels Setup", callback_data="channels"),
+                InlineKeyboardButton("🟢 Channels Setup", callback_data="channels"),
             ],
             [
                 InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
