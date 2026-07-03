@@ -64,6 +64,10 @@ def build_invoice_quote(
     asset: str = "LTC",
     usd_override: Decimal | None = None,
 ) -> InvoiceQuote:
+    crypto_usd_price = Decimal(str(crypto_usd_price))
+    if crypto_usd_price <= 0:
+        raise ValueError("crypto_usd_price must be greater than zero")
+
     usd_amount = Decimal(str(usd_override)) if usd_override is not None else Decimal(str(plan.monthly_usd))
     base_crypto = usd_amount / crypto_usd_price
     unique_suffix = unique_crypto_suffix(user_id, asset)
@@ -174,17 +178,17 @@ def find_matching_usdt_trc20_payment(
     expected_units = int((expected_usdt * Decimal("1000000")).to_integral_value())
     for tx in txs:
         contract = tx.get("contract_address")
-        if not contract or contract.strip() != USDT_TRC20_CONTRACT:
+        if not contract or contract.strip().lower() != USDT_TRC20_CONTRACT.lower():
             continue
         confirmed = tx.get("confirmed")
         if confirmed is False:
             continue
         to_addr = tx.get("to_address")
-        if not to_addr or to_addr.strip() != wallet_address.strip():
+        if not to_addr or to_addr.strip().lower() != wallet_address.strip().lower():
             continue
         try:
-            quant = int(float(tx.get("quant") or 0))
-        except ValueError:
+            quant = int(Decimal(str(tx.get("quant") or "0")))
+        except (ValueError, ArithmeticError):
             continue
         if quant == expected_units:
             return {

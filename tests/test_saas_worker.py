@@ -3,7 +3,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from saas_worker import _add_month_iso, _post_due, activate_subscription, run_due_category_posts
+from saas_worker import (
+    _add_month_iso,
+    _post_due,
+    activate_subscription,
+    check_pending_crypto_invoices,
+    run_due_category_posts,
+)
 from config_saas import SaasSettings
 from plans import get_plan
 
@@ -14,6 +20,7 @@ class FakeDb:
         self.users = []
         self.referral_ledger = []
         self.automation_configs = []
+        self.invoices = []
         self.posted_items = []
         self.inserts = []
         self.updates = []
@@ -94,6 +101,60 @@ async def test_activate_subscription_extends_existing_active_subscription() -> N
     assert not any(table == "subscriptions" for table, _ in db.inserts)
     assert db.updates[0][0] == "subscriptions"
     assert db.updates[0][1] == {"id": "sub-1"}
+
+
+@pytest.mark.asyncio
+async def test_check_pending_crypto_invoices_does_not_reuse_paid_tx_hash() -> None:
+    db = FakeDb()
+    now = datetime.now(timezone.utc)
+    db.users.extend([
+        {"telegram_user_id": 111},
+        {"telegram_user_id": 222},
+    ])
+    db.invoices.extend([
+        {
+            "id": "paid-invoice",
+            "telegram_user_id": 111,
+            "plan_code": "basic",
+            "usd_amount": "1.0",
+            "crypto_asset": "LTC",
+            "crypto_amount": "0.12345678",
+            "status": "paid",
+            "tx_hash": "already-used",
+            "expires_at": (now + timedelta(minutes=30)).isoformat(),
+        },
+        {
+            "id": "pending-invoice",
+            "telegram_user_id": 222,
+            "plan_code": "basic",
+            "usd_amount": "1.0",
+            "crypto_asset": "LTC",
+            "crypto_amount": "0.12345678",
+            "status": "pending",
+            "expires_at": (now + timedelta(minutes=30)).isoformat(),
+        },
+    ])
+    settings = SaasSettings(
+        platform_bot_token="token",
+        supabase_url="https://xyz.supabase.co",
+        supabase_service_role_key="key",
+        groq_api_key="groq",
+        ltc_wallet_address="ltc-wallet",
+    )
+    txs = [
+        {
+            "hash": "already-used",
+            "confirmations": 2,
+            "outputs": [{"addresses": ["ltc-wallet"], "value": 12345678}],
+        }
+    ]
+
+    with patch("saas_worker.fetch_ltc_address_transactions", new_callable=AsyncMock) as mock_fetch:
+        mock_fetch.return_value = txs
+        await check_pending_crypto_invoices(settings, db)
+
+    assert db.invoices[1]["status"] == "pending"
+    assert not db.subscriptions
 
 
 def test_format_expiry() -> None:
@@ -256,4 +317,3 @@ async def test_run_due_category_posts_none_branding() -> None:
         assert "Platform Default Brand" not in post_text
         assert "none" not in post_text
         assert post_text.endswith("Rewritten article news")
-

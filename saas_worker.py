@@ -89,6 +89,13 @@ async def check_pending_crypto_invoices(settings: SaasSettings, db: SupabaseRest
     invoices = await db.select("invoices", {"status": "pending"})
     if not invoices:
         return
+
+    paid_invoices = await db.select("invoices", {"status": "paid"})
+    used_tx_hashes = {
+        str(invoice.get("tx_hash"))
+        for invoice in paid_invoices
+        if invoice.get("tx_hash")
+    }
         
     ltc_txs = None
     ton_txs = None
@@ -149,16 +156,23 @@ async def check_pending_crypto_invoices(settings: SaasSettings, db: SupabaseRest
 
         if not payment:
             continue
+
+        tx_hash = payment.get("tx_hash")
+        if tx_hash and str(tx_hash) in used_tx_hashes:
+            logger.warning("Ignoring already-used payment transaction %s", tx_hash)
+            continue
             
         await db.update(
             "invoices",
             {"id": invoice["id"]},
             {
                 "status": "paid",
-                "tx_hash": payment["tx_hash"],
+                "tx_hash": tx_hash,
                 "paid_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+        if tx_hash:
+            used_tx_hashes.add(str(tx_hash))
         await activate_subscription(db, invoice)
 
 

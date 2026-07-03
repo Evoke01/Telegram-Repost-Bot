@@ -1,6 +1,11 @@
 from decimal import Decimal
 
-from payments import build_invoice_quote, find_matching_ltc_payment, unique_crypto_suffix
+from payments import (
+    build_invoice_quote,
+    find_matching_ltc_payment,
+    find_matching_usdt_trc20_payment,
+    unique_crypto_suffix,
+)
 from plans import get_plan
 
 
@@ -36,6 +41,30 @@ def test_build_invoice_quote_supports_credit_adjusted_usd() -> None:
     assert Decimal("0.045") < quote.crypto_amount < Decimal("0.046")
 
 
+def test_build_invoice_quote_rejects_zero_price() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="crypto_usd_price"):
+        build_invoice_quote(
+            get_plan("basic"),
+            Decimal("0"),
+            user_id=12345,
+            expiry_minutes=60,
+        )
+
+
+def test_build_invoice_quote_preserves_ton_nine_decimal_precision() -> None:
+    quote = build_invoice_quote(
+        get_plan("basic"),
+        Decimal("2"),
+        user_id=12345,
+        expiry_minutes=60,
+        asset="TON",
+    )
+
+    assert quote.crypto_amount.as_tuple().exponent == -9
+
+
 def test_find_matching_payment_requires_confirmations_and_exact_amount() -> None:
     txs = [
         {
@@ -52,3 +81,24 @@ def test_find_matching_payment_requires_confirmations_and_exact_amount() -> None
     }
     assert find_matching_ltc_payment(txs, "ltc-wallet", Decimal("0.12345678"), 3) is None
 
+
+def test_find_matching_usdt_uses_integer_units_without_float_rounding() -> None:
+    txs = [
+        {
+            "contract_address": "tr7nhqjekqxgtci8q8zy4pl8otszgjlj6t",
+            "confirmed": True,
+            "to_address": "WalletAddress",
+            "quant": "123456789012345678",
+            "transaction_id": "usdt-tx",
+        }
+    ]
+
+    assert find_matching_usdt_trc20_payment(
+        txs,
+        "walletaddress",
+        Decimal("123456789012.345678"),
+    ) == {
+        "tx_hash": "usdt-tx",
+        "confirmations": 1,
+        "amount_crypto": "123456789012.345678",
+    }

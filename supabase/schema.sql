@@ -28,7 +28,7 @@ create table if not exists invoices (
     plan_code text not null,
     usd_amount numeric(12, 2) not null,
     crypto_asset text not null default 'LTC',
-    crypto_amount numeric(20, 8) not null,
+    crypto_amount numeric(24, 9) not null,
     wallet_address text not null,
     status text not null default 'pending',
     tx_hash text,
@@ -81,6 +81,9 @@ alter table referral_ledger enable row level security;
 alter table posted_items enable row level security;
 
 create index if not exists invoices_status_idx on invoices(status, crypto_asset);
+create unique index if not exists invoices_paid_tx_hash_unique_idx
+on invoices(tx_hash)
+where tx_hash is not null and status = 'paid';
 create index if not exists subscriptions_active_idx on subscriptions(status, expires_at);
 create index if not exists posted_items_user_fingerprint_idx on posted_items(telegram_user_id, fingerprint);
 
@@ -88,6 +91,10 @@ create index if not exists posted_items_user_fingerprint_idx on posted_items(tel
 -- Run these once in your Supabase SQL editor if you already have an existing deployment:
 --
 -- ALTER TABLE automation_configs ADD COLUMN IF NOT EXISTS show_source boolean NOT NULL DEFAULT true;
+-- ALTER TABLE invoices ALTER COLUMN crypto_amount TYPE numeric(24, 9);
+-- CREATE UNIQUE INDEX IF NOT EXISTS invoices_paid_tx_hash_unique_idx
+-- ON invoices(tx_hash)
+-- WHERE tx_hash IS NOT NULL AND status = 'paid';
 --
 -- -- Migration for multi-channel per config:
 -- ALTER TABLE automation_configs DROP CONSTRAINT IF EXISTS automation_configs_telegram_user_id_key;

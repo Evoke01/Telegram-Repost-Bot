@@ -9,6 +9,7 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Mess
 
 from admin_panel import AdminPanel
 from config_saas import SaasSettings
+from logger import logger
 from payments import build_invoice_quote, fetch_crypto_usd_price
 from plans import PLANS, get_plan
 from supabase_client import SupabaseRestClient
@@ -799,7 +800,7 @@ class ManagementBot:
 
         keyboard = [
             [
-                InlineKeyboardButton("🟢 Channels Setup", callback_data="channels"),
+                InlineKeyboardButton("📢 Channels Setup", callback_data="channels"),
             ],
             [
                 InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
