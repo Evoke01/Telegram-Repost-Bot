@@ -14,6 +14,18 @@ from plans import PLANS, get_plan
 from supabase_client import SupabaseRestClient
 
 
+SPACESHIP_CUSTOM_EMOJI_ID = "5472401690793614752"
+MDV2_SPECIAL_RE = re.compile(r"([_*\[\]()~`>#+\-=|{}.!\\])")
+
+
+def _mdv2(text: Any) -> str:
+    return MDV2_SPECIAL_RE.sub(r"\\\1", str(text))
+
+
+def _custom_emoji(fallback: str, emoji_id: str) -> str:
+    return f"![{_mdv2(fallback)}](tg://emoji?id={emoji_id})"
+
+
 # ─── Emoji map ───
 E = {
     "logo":       "🚀",
@@ -127,14 +139,14 @@ class ManagementBot:
                     photo=f,
                     caption=caption,
                     reply_markup=reply_markup,
-                    parse_mode="Markdown"
+                    parse_mode="MarkdownV2"
                 )
             context.user_data["menu_message_id"] = sent_msg.message_id
         except Exception:
             sent_msg = await update.message.reply_text(
                 text=caption,
                 reply_markup=reply_markup,
-                parse_mode="Markdown"
+                parse_mode="MarkdownV2"
             )
             context.user_data["menu_message_id"] = sent_msg.message_id
 
@@ -176,7 +188,7 @@ class ManagementBot:
         try:
             if data == "menu":
                 caption, reply_markup = await self._render_dashboard(user_id, context)
-                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="MarkdownV2")
 
             elif data == "channels":
                 caption, reply_markup = await self._render_channels(user_id, context)
@@ -360,7 +372,7 @@ class ManagementBot:
             # If any render fails, fall back to dashboard
             try:
                 caption, reply_markup = await self._render_dashboard(user_id, context)
-                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="Markdown")
+                await query.edit_message_caption(caption=caption, reply_markup=reply_markup, parse_mode="MarkdownV2")
             except Exception:
                 pass
 
@@ -751,53 +763,54 @@ class ManagementBot:
                 
         if len(configs) == 0:
             onboarding_widget = (
-                f"\n\n👇 *Getting Started (1/3)* 👇\n"
-                f"You don't have any channels connected yet!\n"
-                f"Tap *📢 My Channels* below to add your first channel."
+                f"\n\n👇 *{_mdv2('Getting Started (1/3)')}* 👇\n"
+                f'{_mdv2("You do not have any channels connected yet!")}\n'
+                f"{_mdv2('Tap')} *{_mdv2('📢 Channels Setup')}* {_mdv2('below to add your first channel.')}"
             )
         elif missing_category:
             onboarding_widget = (
-                f"\n\n👇 *Getting Started (2/3)* 👇\n"
-                f"Channel connected! Now tell Axora what content to post.\n"
-                f"Tap *📢 My Channels* ➔ select your channel ➔ tap *📂 Category*."
+                f"\n\n👇 *{_mdv2('Getting Started (2/3)')}* 👇\n"
+                f"{_mdv2('Channel connected! Now tell Axora what content to post.')}\n"
+                f"{_mdv2('Tap')} *{_mdv2('📢 Channels Setup')}* {_mdv2('➔ select your channel ➔ tap')} *{_mdv2('📂 Category')}*{_mdv2('.')}"
             )
         elif not has_sub:
             onboarding_widget = (
-                f"\n\n👇 *Getting Started (3/3)* 👇\n"
-                f"Your channel is ready! To activate 24/7 automation and unlock premium AI features, upgrade your plan.\n"
-                f"Tap *📊 Plans* below to subscribe."
+                f"\n\n👇 *{_mdv2('Getting Started (3/3)')}* 👇\n"
+                f"{_mdv2('Your channel is ready! To activate 24/7 automation and unlock premium AI features, upgrade your plan.')}\n"
+                f"{_mdv2('Tap')} *{_mdv2('📊 Plans')}* {_mdv2('below to subscribe.')}"
             )
         else:
             onboarding_widget = (
-                f"\n\n🟢 *All Systems Go!*\n"
-                f"Your automation is running smoothly."
+                f"\n\n🟢 *{_mdv2('All Systems Go!')}*\n"
+                f"{_mdv2('Your automation is running smoothly.')}\n"
+                f"{_mdv2('Quick tip: open')} *{_mdv2('Channel Settings')}* {_mdv2('anytime to pause posts, change category, or tune posts/day.')}"
             )
 
         caption = (
-            f"🚀 *Welcome to Axora Dashboard*\n\n"
-            f"The #1 automated Telegram channel content bot.\n"
-            f"🧠 *Powered by Multi-AI & Vision Intelligence*\n\n"
-            f"💰 Balance: ${balance}\n"
-            f"📊 Plan: {plan_str}\n"
-            f"📢 Channels: {ch_str}\n"
-            f"📂 Category: {cat_str}"
+            f"{_custom_emoji('🚀', SPACESHIP_CUSTOM_EMOJI_ID)} *{_mdv2('Welcome to Axora Dashboard')}*\n\n"
+            f"{_mdv2('The #1 automated Telegram channel content bot.')}\n"
+            f"🧠 *{_mdv2('Powered by Multi-AI & Vision Intelligence')}*\n\n"
+            f"💰 {_mdv2('Balance:')} ${_mdv2(balance)}\n"
+            f"📊 {_mdv2('Plan:')} {_mdv2(plan_str)}\n"
+            f"📢 {_mdv2('Channels:')} {_mdv2(ch_str)}\n"
+            f"📂 {_mdv2('Category:')} {_mdv2(cat_str)}"
             f"{onboarding_widget}"
         )
 
         keyboard = [
             [
-                InlineKeyboardButton("📢 My Channels (Setup & Manage)", callback_data="channels"),
+                InlineKeyboardButton("📢 Channels Setup", callback_data="channels"),
             ],
             [
-                InlineKeyboardButton("💰 Wallet (Balance & Ref)", callback_data="wallet"),
-                InlineKeyboardButton("📊 Plans (Upgrade)", callback_data="plans"),
+                InlineKeyboardButton("💰 Wallet", callback_data="wallet"),
+                InlineKeyboardButton("📊 Plans", callback_data="plans"),
             ],
             [
-                InlineKeyboardButton("🔗 Referral (Earn $$)", callback_data="referral"),
-                InlineKeyboardButton("❓ Help (Guide)", callback_data="help"),
+                InlineKeyboardButton("🔗 Referrals", callback_data="referral"),
+                InlineKeyboardButton("❓ Quick Guide", callback_data="help"),
             ],
             [
-                InlineKeyboardButton("🎫 Claim Promo Code", callback_data="claim_promo"),
+                InlineKeyboardButton("🎫 Promo Code", callback_data="claim_promo"),
             ]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -844,6 +857,7 @@ class ManagementBot:
             f"*Connected Channels*:\n" + "\n".join(ch_lines) + "\n"
             f"{sub_note}\n"
             f"{E['arrow']} Add bot as admin to channel ➔ tap Add Channel ➔ send @username\n\n"
+            f"Quick tip: after adding a channel, open *Manage* to choose its category and posting speed.\n\n"
             f"{E['separator']}"
         )
 
@@ -875,6 +889,7 @@ class ManagementBot:
             f"{E['separator']}\n\n"
             f"Current: *{cat_str}*\n\n"
             f"Select what content this channel receives:\n\n"
+            f"Quick tip: Crypto includes BTC, ETH, SOL, TON, Pump.fun, DeFi, memecoins, exchanges, and market news.\n\n"
             f"{E['separator']}"
         )
 
@@ -922,13 +937,14 @@ class ManagementBot:
             f"{E['balance']}  Balance: *${balance}*\n"
             f"{E['earn']}  Referral earnings: *${ref_earned}*\n"
             f"{E['plan']}  Subscription: {plan_line}\n\n"
+            f"Quick tip: referral credit can be used toward a plan when your balance covers the price.\n\n"
             f"{E['separator']}"
         )
 
         keyboard = [
-            [InlineKeyboardButton(f"{E['crown']} Subscribe", callback_data="plans")],
-            [InlineKeyboardButton("🎫 Claim Promo Code", callback_data="claim_promo")],
-            [InlineKeyboardButton("📜 Purchase History", callback_data="purchase_history")],
+            [InlineKeyboardButton(f"{E['crown']} Upgrade Plan", callback_data="plans")],
+            [InlineKeyboardButton("🎫 Redeem Promo", callback_data="claim_promo")],
+            [InlineKeyboardButton("📜 Payment History", callback_data="purchase_history")],
             [InlineKeyboardButton(f"{E['back']} Menu", callback_data="menu")]
         ]
         return caption, InlineKeyboardMarkup(keyboard)
@@ -1001,6 +1017,7 @@ class ManagementBot:
             f"    {E['arrow']} {pro_plan.max_channels} channels\n"
             f"    {E['arrow']} {pro_plan.posts_per_day} posts/day\n"
             f"    {E['arrow']} {pro_plan.referral_commission_pct:.0f}% referral commission\n\n"
+            f"Quick tip: Pro is best if you run multiple channels or want custom branding.\n\n"
             f"{E['separator']}"
         )
 
@@ -1036,16 +1053,17 @@ class ManagementBot:
         caption = (
             f"🛒 *Select Payment Currency*\n\n"
             f"Plan: *{plan.name}* (${plan.monthly_usd}/mo)\n\n"
-            "Select your preferred cryptocurrency below to generate an invoice:"
+            "Select your preferred cryptocurrency below to generate an invoice.\n\n"
+            "Quick tip: send the exact amount shown on the invoice, then tap Check Payment."
         )
         keyboard = []
         if credit_usd >= plan.monthly_usd:
             keyboard.append([
-                InlineKeyboardButton(f"💳 Pay with Balance (${credit_usd:.2f})", callback_data=f"pay_balance_{plan_code}")
+                InlineKeyboardButton(f"💳 Use Balance (${credit_usd:.2f})", callback_data=f"pay_balance_{plan_code}")
             ])
         else:
             keyboard.append([
-                InlineKeyboardButton(f"💳 Pay with Balance (Need ${plan.monthly_usd:.2f}, got ${credit_usd:.2f})", callback_data="noop")
+                InlineKeyboardButton(f"💳 Balance Short (${credit_usd:.2f}/${plan.monthly_usd:.2f})", callback_data="noop")
             ])
 
         keyboard.extend([
@@ -1289,7 +1307,8 @@ class ManagementBot:
             f"{E['users']}  Referred: *{count}*\n"
             f"{E['earn']}  Earned: *${total_earned}*\n\n"
             f"Your link:\n`{link}`\n\n"
-            f"{E['arrow']} Share and earn commission on every payment!\n\n"
+            f"{E['arrow']} Share and earn commission on every payment!\n"
+            f"Quick tip: send this link to channel owners who need automated news posts.\n\n"
             f"{E['separator']}"
         )
 
@@ -1342,6 +1361,7 @@ class ManagementBot:
             f"{E['arrow']} Branding: {branding_display}\n"
             f"{E['arrow']} Source Button: *{source_str}*\n"
             f"{E['arrow']} Automation: {auto_str}\n\n"
+            f"Quick tip: set Category first, then adjust posts/day. Source Button controls whether posts include the article link.\n\n"
             f"{E['separator']}"
             f"{warning_block}"
         )
@@ -1350,11 +1370,11 @@ class ManagementBot:
 
         keyboard = [
             [
-                InlineKeyboardButton(f"{E['category']} Select Category", callback_data="categories"),
+                InlineKeyboardButton(f"{E['category']} Choose Category", callback_data="categories"),
             ],
             [
                 InlineKeyboardButton(branding_label, callback_data="change_branding"),
-                InlineKeyboardButton("⏱ Posts/Day", callback_data="change_posts"),
+                InlineKeyboardButton("⏱ Posting Speed", callback_data="change_posts"),
             ],
             [
                 InlineKeyboardButton(source_toggle_label, callback_data="toggle_source"),
@@ -1378,10 +1398,10 @@ class ManagementBot:
             (
                 f"🚀 *Axora Help: Quick Start* (1/4)\n"
                 f"{E['separator']}\n\n"
-                f"Axora is an AI-powered automation bot designed to curate, rewrite, and post engaging news to your Telegram channels.\n\n"
+                f"Axora curates, rewrites, and posts category-based news to your Telegram channels automatically.\n\n"
                 f"*Three Steps to Automate Your Channel:*\n"
                 f"1️⃣ *Add the Bot*: Make this bot an Admin in your channel.\n"
-                f"2️⃣ *Choose a Category*: Pick from Crypto, AI, Tech, or Finance.\n"
+                f"2️⃣ *Choose a Category*: Pick Crypto, Finance, Tech, AI, Hacking, Gaming, Usernames, or OGU.\n"
                 f"3️⃣ *Get a Plan*: Subscribe to Basic or Pro to start automated posts.\n\n"
                 f"Use the navigation buttons below to browse detailed setup guides.\n\n"
                 f"{E['separator']}"
@@ -1404,13 +1424,18 @@ class ManagementBot:
             (
                 f"🤖 *Axora Help: AI & Categories* (3/4)\n"
                 f"{E['separator']}\n\n"
-                f"Axora curates and rewrites news using a highly advanced Multi-AI system (Groq, Mistral, Gemini) to keep your channel's content fresh and engaging.\n\n"
+                f"Axora pulls from category-specific sources, filters weak matches, then rewrites the best items through the Multi-AI system.\n\n"
                 f"*Available Categories:*\n"
-                f"• 🪙 *Crypto*: Real-time Bitcoin, Ethereum, DeFi, and Altcoin news.\n"
-                f"• 💹 *Finance*: Stock market updates, macroeconomics, and investing.\n"
-                f"• 💻 *Tech*: Gadgets, software updates, and tech giant news.\n"
-                f"• 🤖 *AI*: ChatGPT updates, LLMs, and machine learning breakthroughs.\n\n"
-                f"💡 *Vision Intelligence*: Axora uses Google Gemini Vision to scan images for watermarks, logos, and NSFW content before posting, ensuring your channel remains 100% premium and brand-safe.\n\n"
+                f"• 🪙 *Crypto*: BTC, ETH, SOL, TON, Pump.fun, DeFi, memecoins, exchanges, and market news.\n"
+                f"• 💹 *Finance*: Markets, macro, stocks, banks, earnings, and investing.\n"
+                f"• 💻 *Tech*: Startups, software, platforms, gadgets, chips, and major tech companies.\n"
+                f"• 🤖 *AI*: LLMs, model launches, AI products, research, and industry updates.\n"
+                f"• 🔓 *Hacking*: Breaches, malware, ransomware, vulnerabilities, and threat intel.\n"
+                f"• 🎮 *Gaming*: Game releases, studios, esports, hardware, and platform news.\n"
+                f"• 🔷 *Usernames*: Fragment, Telegram usernames, gifts, numbers, and TON collectibles.\n"
+                f"• 🕵️ *OGU*: Account trading, stolen accounts, scam reports, and marketplace risk.\n\n"
+                f"💡 *Quality Filters*: Axora ranks sources by category relevance before rewriting, so each channel gets news that matches the selected niche.\n\n"
+                f"🖼 *Vision Intelligence*: When enabled, images are checked for relevance, watermarks, logos, and unsafe content before posting.\n\n"
                 f"{E['separator']}"
             ),
             # Page 3: Billing & Referrals

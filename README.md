@@ -15,6 +15,10 @@ Customers configure a target Telegram channel, choose a category, pay with LTC, 
 
 The old single-user Telethon worker is still available in `main.py`, but the Docker deployment now starts `saas_app.py`.
 
+## Category Coverage
+
+The SaaS worker separates source pools and pre-filters items before AI rewriting. The kept categories are Crypto, Finance, Tech, AI, Hacking, Gaming, Usernames, and OGU. The Crypto category covers broader market news plus long-tail niches such as SOL, TON, Pump.fun, memecoins, DeFi, and exchanges.
+
 ## Supabase Setup
 
 1. Create a Supabase project.
