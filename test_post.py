@@ -4,6 +4,7 @@ from config_saas import load_saas_settings
 from supabase_client import SupabaseRestClient
 from rewriter import GroqRewriter
 from saas_worker import fetch_category_items, build_post_text, format_post_text, clean_gaps
+from content_sources import fetch_news_image
 from bot_poster import ALERT_EMOJI
 
 async def main():
@@ -68,6 +69,20 @@ async def main():
     print(f"Fetched post: '{item.title}'")
     print(f"Source URL: {item.url}")
     print(f"Image URL: {item.image_url or 'None'}")
+
+    # Try to find image from the news topic
+    if not item.image_url:
+        print("\nSearching for topic image...")
+        found_image = await fetch_news_image(item.title, item.url)
+        if found_image:
+            print(f"Found image: {found_image}")
+            # Inject image_url into item for later use - but item is frozen, so use a mutable approach
+            # We'll store it as a regular variable
+        else:
+            print("No image found from article page either.")
+            found_image = None
+    else:
+        found_image = item.image_url
     
     print("\nGenerating AI post content via Groq...")
     try:
@@ -109,11 +124,11 @@ async def main():
         base_url = f"https://api.telegram.org/bot{settings.platform_bot_token}"
 
         wants_watermark = branding.lower() not in ("none", "empty")
-        if item.image_url and wants_watermark:
+        if found_image and wants_watermark:
             # Download image and apply watermark
             print(f"  Downloading image for branding...")
             async with httpx.AsyncClient(timeout=15) as client:
-                img_resp = await client.get(item.image_url)
+                img_resp = await client.get(found_image, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
             if img_resp.status_code < 400:
                 import re
                 clean_channel = re.sub(r"<[^>]*>", "", channel).strip()
@@ -139,18 +154,18 @@ async def main():
                 url = f"{base_url}/sendPhoto"
                 payload = {
                     "chat_id": channel,
-                    "photo": item.image_url,
+                    "photo": found_image,
                     "caption": text,
                     "parse_mode": "HTML",
                     "reply_markup": reply_markup,
                 }
                 async with httpx.AsyncClient(timeout=30.0) as client:
                     resp = await client.post(url, json=payload)
-        elif item.image_url:
+        elif found_image:
             url = f"{base_url}/sendPhoto"
             payload = {
                 "chat_id": channel,
-                "photo": item.image_url,
+                "photo": found_image,
                 "caption": text,
                 "parse_mode": "HTML",
                 "reply_markup": reply_markup,

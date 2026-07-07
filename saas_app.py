@@ -3,7 +3,7 @@ import asyncio
 from config_saas import load_saas_settings
 from logger import logger
 from management_bot import ManagementBot
-from saas_worker import payment_loop, post_loop
+from saas_worker import payment_loop, post_loop, reminder_loop
 from supabase_client import SupabaseRestClient
 
 
@@ -20,6 +20,7 @@ async def main() -> None:
     worker_tasks = [
         asyncio.create_task(payment_loop(settings, db)),
         asyncio.create_task(post_loop(settings, db)),
+        asyncio.create_task(reminder_loop(settings, db)),
     ]
     try:
         await asyncio.Event().wait()

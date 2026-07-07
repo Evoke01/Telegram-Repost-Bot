@@ -108,7 +108,7 @@ class MultiAIRewriter:
         nvidia_api_key: str | None = None,
         nvidia_model: str = "meta/llama-3.1-8b-instruct",
         gemini_api_key: str | None = None,
-        gemini_model: str = "gemini-2.0-flash",
+        gemini_model: str = "gemini-1.5-flash",
         retries_per_provider: int = 2,
         retry_delay_seconds: float = 1.5,
     ) -> None:

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from bot_poster import BotPoster, ALERT_EMOJI
 from image_brand import brand_image_bytes
 from config_saas import SaasSettings
-from content_sources import ContentItem, fetch_category_items
+from content_sources import ContentItem, fetch_category_items, fetch_news_image
 from custom_scrapers import fetch_fragment_sales, fetch_scammer_gg_reports
 from logger import logger
 from payments import (
@@ -28,6 +28,74 @@ async def payment_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
         except Exception:
             logger.exception("Payment loop failed")
         await asyncio.sleep(settings.payment_poll_seconds)
+
+
+_REMINDER_TRACK: dict[int, float] = {}  # telegram_user_id -> last reminded timestamp
+
+
+async def reminder_loop(settings: SaasSettings, db: SupabaseRestClient) -> None:
+    """Periodically remind users who haven't set up their channel."""
+    while True:
+        try:
+            configs = await db.select("automation_configs", {"enabled": True})
+            now = datetime.now(timezone.utc).timestamp()
+            users_to_remind = {}
+
+            for cfg in configs:
+                channel = (cfg.get("target_channel") or "").strip()
+                uid = cfg["telegram_user_id"]
+                if channel:
+                    continue
+                last = _REMINDER_TRACK.get(uid, 0)
+                if now - last < settings.reminder_interval_seconds:
+                    continue
+                users_to_remind[uid] = cfg
+
+            if users_to_remind:
+                promo_line = ""
+                try:
+                    promos = await db.select("promo_codes")
+                    now_dt = datetime.now(timezone.utc)
+                    active = None
+                    for p in promos:
+                        if p.get("uses_count", 0) >= p.get("max_uses", 0):
+                            continue
+                        if p.get("expires_at"):
+                            exp = datetime.fromisoformat(p["expires_at"].replace("Z", "+00:00"))
+                            if exp < now_dt:
+                                continue
+                        active = p
+                        break
+                    if active:
+                        promo_line = (
+                            f"\n\n🎟️ Use promo code <b>{active['code']}</b> to get "
+                            f"{active['days_grant']} days of {active['plan_code'].upper()} plan!"
+                        )
+                except Exception:
+                    logger.exception("Failed fetching promo codes for reminder")
+
+                from telegram import Bot
+                bot = Bot(settings.platform_bot_token)
+                for uid, cfg in users_to_remind.items():
+                    try:
+                        msg = (
+                            "👋 <b>Your automation is active but you haven't set a target channel yet!</b>\n\n"
+                            "To start posting news automatically:\n"
+                            "1. Add this bot as admin to your Telegram channel\n"
+                            "2. Reply with <code>/setchannel @yourchannel</code> in our chat\n\n"
+                            "Your config is ready to go — just pick a channel and we'll handle the rest!"
+                        )
+                        if promo_line:
+                            msg += promo_line
+                        await bot.send_message(chat_id=uid, text=msg, parse_mode="HTML")
+                        _REMINDER_TRACK[uid] = now
+                        logger.info("Sent channel reminder to user %s", uid)
+                    except Exception:
+                        logger.exception("Failed sending reminder to user %s", uid)
+
+        except Exception:
+            logger.exception("Reminder loop failed")
+        await asyncio.sleep(settings.reminder_interval_seconds)
 
 
 from image_intel import ImageIntel, ImageAnalysis
@@ -327,10 +395,19 @@ async def run_due_category_posts(
 
             image_url_to_post = item.image_url
 
-            if image_intel and item.image_url:
+            if not image_url_to_post:
+                try:
+                    found = await fetch_news_image(item.title, item.url)
+                    if found:
+                        logger.info("Found topic image via Wikipedia for %s", item.title)
+                        image_url_to_post = found
+                except Exception:
+                    pass
+
+            if image_intel and image_url_to_post:
                 try:
                     async with httpx.AsyncClient() as client:
-                        resp = await client.get(item.image_url, timeout=10)
+                        resp = await client.get(image_url_to_post, timeout=10)
                         if resp.status_code < 400:
                             analysis = await image_intel.analyze(resp.content, text, item.category)
                             if analysis.recommendation == "skip":
@@ -393,7 +470,7 @@ async def run_due_category_posts(
             if image_url_to_post and wants_watermark:
                 try:
                     async with httpx.AsyncClient(timeout=15) as dl_client:
-                        img_resp = await dl_client.get(image_url_to_post)
+                        img_resp = await dl_client.get(image_url_to_post, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
                         if img_resp.status_code < 400:
                             raw_image_bytes = img_resp.content
                 except Exception:

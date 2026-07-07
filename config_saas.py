@@ -270,9 +270,10 @@ class SaasSettings:
     mistral_model: str = "mistral-small-latest"
     nvidia_api_key: str | None = None
     nvidia_model: str = "meta/llama-3.1-8b-instruct"
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-1.5-flash"
     ai_quality_threshold: int = 5
     enable_image_intel: bool = True
+    reminder_interval_seconds: int = 21600  # 6 hours
     ltc_wallet_address: str = ""
     ton_wallet_address: str = "UQCQhaI-WT_spBl8CqoLLM6G2umUwqIEl4rnU1E6Bkn78BsB"
     usdt_trc20_wallet_address: str = "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6"
@@ -299,9 +300,10 @@ def load_saas_settings() -> SaasSettings:
         mistral_model=os.getenv("MISTRAL_MODEL", "mistral-small-latest").strip() or "mistral-small-latest",
         nvidia_api_key=os.getenv("NVIDIA_API_KEY", "").strip() or None,
         nvidia_model=os.getenv("NVIDIA_MODEL", "meta/llama-3.1-8b-instruct").strip() or "meta/llama-3.1-8b-instruct",
-        gemini_model=os.getenv("GEMINI_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash",
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-1.5-flash").strip() or "gemini-1.5-flash",
         ai_quality_threshold=_int_env("AI_QUALITY_THRESHOLD", 5),
         enable_image_intel=os.getenv("ENABLE_IMAGE_INTEL", "true").strip().lower() in ("true", "1", "yes"),
+        reminder_interval_seconds=_int_env("REMINDER_INTERVAL_SECONDS", 21600),
         ltc_wallet_address=os.getenv("LTC_WALLET_ADDRESS", "").strip(),
         ton_wallet_address=os.getenv("TON_WALLET_ADDRESS", "UQCQhaI-WT_spBl8CqoLLM6G2umUwqIEl4rnU1E6Bkn78BsB").strip(),
         usdt_trc20_wallet_address=os.getenv("USDT_TRC20_WALLET_ADDRESS", os.getenv("TRX_WALLET_ADDRESS", "TBRqfT4w9c9YhNuyZkGecx9em9FcMtqqG6")).strip(),

@@ -1,5 +1,8 @@
 import hashlib
 import html
+import re
+import unicodedata
+import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -216,3 +219,126 @@ def _find_image_url(item: ET.Element) -> str | None:
 
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower()
+
+
+_OG_IMAGE_RE = re.compile(r'<meta\s+[^>]*property\s*=\s*["\']og:image["\'][^>]*content\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_OG_IMAGE_RE2 = re.compile(r'<meta\s+[^>]*content\s*=\s*["\']([^"\']+)["\'][^>]*property\s*=\s*["\']og:image["\']', re.IGNORECASE)
+_IMG_TAG_RE = re.compile(r'<img[^>]+src\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_WIKI_URL_RE = re.compile(r'https?://[a-z]+\.wikipedia\.org/wiki/[^\s"\'<>]+')
+
+
+_WIKI_SUMMARY_API = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
+_WIKI_SEARCH_API = "https://en.wikipedia.org/w/api.php"
+
+
+_WIKI_USER_AGENT = "AxoraTelegramBot/1.0 (image finder)"
+_STOP_WORDS = frozenset({
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "have", "has", "had", "do", "does", "did", "will", "would", "could",
+    "should", "may", "might", "shall", "can", "to", "of", "in", "for",
+    "on", "with", "at", "by", "from", "as", "into", "through", "during",
+    "before", "after", "above", "below", "between", "and", "but", "or",
+    "nor", "not", "so", "yet", "both", "either", "neither", "its", "his",
+    "her", "their", "our", "your", "my", "me", "we", "us", "it", "this",
+    "that", "these", "those", "up", "down", "out", "about", "than",
+    "then", "now", "just", "also", "very", "too", "new", "after",
+})
+
+
+def _extract_search_terms(headline: str) -> list[str]:
+    """Extract search queries from a headline, shorter to longer."""
+    clean = unicodedata.normalize("NFKD", headline)
+    # Replace smart quotes and other punctuation with spaces
+    for ch in "\u2018\u2019\u201c\u201d\u2013\u2014":
+        clean = clean.replace(ch, " ")
+    words = clean.split()
+    significant = [w.strip("'\".,;:!?()-") for w in words if len(w.strip("'\".,;:!?()-")) > 2 and w.lower() not in _STOP_WORDS]
+
+    capped = [w for w in significant if w[0].isupper()]
+    rest = [w for w in significant if w[0].islower()]
+
+    queries = []
+    # Try just the first 1-2 capped words (likely the main subject)
+    if capped:
+        queries.append(" ".join(capped[:2]))
+        if len(capped) > 2:
+            queries.append(" ".join(capped[:3]))
+    # Try first 3 capped + 2 rest
+    all_terms = (capped + rest)[:5]
+    if all_terms:
+        q = " ".join(all_terms)
+        if q not in queries:
+            queries.append(q)
+    return queries if queries else [headline[:80]]
+
+
+async def fetch_news_image(headline: str, article_url: str) -> str | None:
+    """Find a relevant image for a news article.
+
+    1. Wikipedia search for the main subject → get page image.
+    2. Fall back to article page og:image.
+    3. Fall back to first img tag in article.
+    Returns the first image URL found, or None.
+    """
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        # Step 1: Try Wikipedia with extracted search terms
+        queries = _extract_search_terms(headline)
+        for terms in queries:
+            try:
+                params = {
+                    "action": "query",
+                    "list": "search",
+                    "srsearch": terms,
+                    "format": "json",
+                    "srlimit": 3,
+                    "srprop": "",
+                }
+                resp = await client.get(
+                    _WIKI_SEARCH_API,
+                    params=params,
+                    headers={"User-Agent": _WIKI_USER_AGENT},
+                )
+                if resp.status_code >= 400:
+                    continue
+                data = resp.json()
+                hits = data.get("query", {}).get("search", [])
+                for hit in hits:
+                    title = hit.get("title", "")
+                    if not title or title.lower().startswith("list of"):
+                        continue
+                    summary = await client.get(
+                        _WIKI_SUMMARY_API.format(title=urllib.parse.quote(title, safe="")),
+                        headers={"User-Agent": _WIKI_USER_AGENT},
+                    )
+                    if summary.status_code < 400:
+                        sd = summary.json()
+                        thumb = sd.get("thumbnail") or sd.get("originalimage")
+                        if thumb:
+                            img_url = thumb.get("source") or thumb.get("url", "")
+                            if img_url.startswith("http"):
+                                return img_url
+            except Exception:
+                continue
+
+        # Step 2: Try article og:image / first img tag
+        try:
+            resp = await client.get(article_url, headers={"User-Agent": "Mozilla/5.0"})
+            if resp.status_code < 400:
+                html_text = resp.text
+                match = _OG_IMAGE_RE.search(html_text) or _OG_IMAGE_RE2.search(html_text)
+                if match:
+                    img_url = match.group(1).strip()
+                    if img_url.startswith("//"):
+                        img_url = "https:" + img_url
+                    if img_url.startswith("http"):
+                        return img_url
+                for match in _IMG_TAG_RE.finditer(html_text):
+                    img_url = match.group(1).strip()
+                    if img_url.startswith("//"):
+                        img_url = "https:" + img_url
+                    if img_url.startswith("http") and "logo" not in img_url.lower():
+                        return img_url
+        except Exception:
+            pass
+
+    return None

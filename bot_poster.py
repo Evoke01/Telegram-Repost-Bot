@@ -8,7 +8,7 @@ MAX_CAPTION = 1024
 
 # Shared premium emoji used as the JUST IN / BREAKING alert prefix.
 # Must be rendered with parse_mode="HTML".
-ALERT_EMOJI = '<tg-emoji emoji-id="5447644880824181073">⚡</tg-emoji>'
+ALERT_EMOJI = '<tg-emoji emoji-id="5472267631979405211">⚡</tg-emoji>'
 
 # Regex that matches any HTML tag (open, close, or self-closing)
 _HTML_TAG_RE = re.compile(r"<[^>]*>")
@@ -64,13 +64,10 @@ class BotPoster:
 
 
 def _limit(text: str, limit: int) -> str:
-    """Truncate *text* to *limit* characters without splitting an HTML tag.
-
-    Naive slicing can cut inside a ``<tg-emoji …>`` or ``<b>`` tag which
-    causes Telegram to reject the entire message.  We walk backwards from
-    the candidate cut-point until we reach a position that is not inside
-    any open tag.
+    """Truncate *text* to *limit* characters without splitting an HTML tag,
+    and ensuring any opened HTML tags are properly closed.
     """
+    import re
     body = text or ""
     if len(body) <= limit:
         return body
@@ -82,15 +79,26 @@ def _limit(text: str, limit: int) -> str:
 
     truncated = body[:max_body]
 
-    # Walk backwards to avoid cutting inside an HTML tag.
-    # A position is "inside a tag" when the last '<' after the cut point
-    # has no matching '>' yet.
+    # Walk backwards to avoid cutting inside an HTML tag definition.
     for cut in range(len(truncated), 0, -1):
         candidate = truncated[:cut]
-        # Count unmatched '<' — if zero we are outside any tag.
+        # Count unmatched '<' — if zero we are outside any tag definition.
         open_count = candidate.count("<") - candidate.count(">")
         if open_count <= 0:
-            return candidate.rstrip() + suffix
+            # We are not cutting inside `<...`
+            # Now find all tags and close the unclosed ones.
+            tags = re.findall(r"<(/?[a-zA-Z0-9-]+)[^>]*>", candidate)
+            open_tags = []
+            for tag in tags:
+                if tag.startswith("/"):
+                    if open_tags and open_tags[-1] == tag[1:]:
+                        open_tags.pop()
+                else:
+                    open_tags.append(tag)
+            
+            closing_tags = "".join(f"</{tag}>" for tag in reversed(open_tags))
+            return candidate.rstrip() + suffix + closing_tags
 
     # Fallback: return the suffix alone if we can't find a safe cut
     return suffix.lstrip()
+
